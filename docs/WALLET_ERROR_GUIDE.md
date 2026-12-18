@@ -61,6 +61,8 @@ This guide maps each smart‑contract error defined in `contracts/src/errors.rs`
 | `0x62` | 98 | WrongModeForCashout | Early cash-out is only supported for UpDown rounds | "Early cash-out is not supported in Precision mode."
 
 | `0x66` | 102 | BettingClosed | Close-buffer window has frozen; betting is closed early but the round has not ended | "Betting is closed early. The round is still in progress." |
+| `0x67` | 103 | CollateralTransferFailed | The token transfer for a bet, claim or fee withdrawal was rejected (e.g. insufficient token balance or missing approval) | "The token transfer failed. Check your token balance and try again." |
+| `0x68` | 104 | CollateralModeLocked | The collateral token is already configured or rounds already exist | "Collateral settings can no longer be changed." |
 
 ## Integration Walkthroughs
 ### 1. Handling errors in a Freighter wallet

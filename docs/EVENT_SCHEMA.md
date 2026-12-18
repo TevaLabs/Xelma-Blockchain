@@ -457,6 +457,61 @@ application.
 
 ---
 
+## `("oracle", "committee")` — Committee settlement summary (Issue #946)
+
+Emitted by `resolve_round_committee` after the stake-weighted median passed
+the stake quorum and the deviation guard, right before the round settles.
+
+| Position | Field               | Type   | Description                                               |
+|----------|---------------------|--------|-----------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Monotonic round id that settled                           |
+| 1        | `report_count`      | `u32`  | Reports in the payload                                    |
+| 2        | `participating`     | `i128` | Stake of the counted (active, de-duplicated) reports      |
+| 3        | `total_active`      | `i128` | Total stake of active committee members                   |
+| 4        | `median_price`      | `u128` | Stake-weighted median settlement price                    |
+
+---
+
+## `("oracle", "nocmte")` — Committee quorum failure (Issue #946)
+
+Emitted by `resolve_round_committee` when the reporting stake is below the
+committee quorum. The call then fails with `InsufficientOracleQuorum` (75), so
+the event is visible in simulation and diagnostics only; ledger state is
+unchanged and the round stays open (retry, or `cancel_round` to refund).
+
+| Position | Field               | Type   | Description                                               |
+|----------|---------------------|--------|-----------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Round that failed settlement                              |
+| 1        | `participating`     | `i128` | Stake of the counted reports                              |
+| 2        | `total_active`      | `i128` | Total stake of active committee members                   |
+| 3        | `quorum_bps`        | `u32`  | Committee quorum that was NOT met                         |
+
+---
+
+## Committee registry events (Issue #946)
+
+All are emitted by admin-only entrypoints. Topic 0 is `"cmte"`.
+
+| Topics | Data | Emitted by |
+|--------|------|------------|
+| `("cmte", "member")` | `(feeder: Address, stake: i128, active: bool)` | `set_committee_member` (insert or update) |
+| `("cmte", "removed")` | `(feeder: Address,)` | `remove_committee_member` |
+| `("cmte", "slash")` | `(feeder: Address, slashed: i128, remaining: i128, active: bool)` | `slash_committee_member` |
+| `("cmte", "quorum")` | `(quorum_bps: u32,)` | `set_committee_quorum_bps` |
+
+---
+
+## `("collat", "token")` — Real-token collateral enabled (Issue #947)
+
+Emitted once by `set_collateral_token` when the admin switches the contract
+from virtual balances to a SEP-41 token before the first round.
+
+| Position | Field   | Type      | Description                          |
+|----------|---------|-----------|--------------------------------------|
+| 0        | `token` | `Address` | SEP-41 token used as collateral      |
+
+---
+
 ## `("oracle", "heartbeat")`
 
 Emitted when the oracle records an on-chain liveness heartbeat.
