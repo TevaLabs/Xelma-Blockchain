@@ -13,7 +13,7 @@ mod claim_many;
 mod commit_reveal_e2e;
 // mod commit_reveal_e2e; // upstream bug: all-unrevealed refunds test expects behavior contract doesn't implement
 mod config_helpers;
-// mod config_timelock; // upstream bug
+mod config_timelock;
 mod conservation;
 mod cost_benchmarks;
 mod deviation_reference;
@@ -23,6 +23,7 @@ mod drill_chaos_migration;
 mod edge_cases;
 mod event_coverage;
 mod event_order_golden;
+mod event_schema_golden;
 mod fee_model;
 mod fee_model_matrix;
 mod fuzz_lifecycle;
