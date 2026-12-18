@@ -15,6 +15,7 @@
 //!    admin; withdrawals require the governance dual-approval pipeline
 //!    (GovernorAction::WithdrawInsuranceFund).
 
+use crate::collateral::CollateralAdapter;
 use crate::common::{_emit_action_rejected, _extend_persistent_ttl, payout_add, BPS_DENOMINATOR};
 use crate::errors::ContractError;
 use crate::types::{DataKeyCore, InsuranceEvent};
@@ -377,15 +378,19 @@ pub fn top_up_insurance_fund(env: Env, amount: i128) -> Result<(), ContractError
         return Err(ContractError::InvalidBetAmount);
     }
 
-    // Debit caller's balance
-    let current_balance = crate::common::balance(env.clone(), admin.clone());
-    if current_balance < amount {
-        return Err(ContractError::InsufficientBalance);
+    // Debit caller's balance (virtual mode). In RealToken mode the tokens are
+    // pulled from the admin as the final interaction below (Issue #947).
+    let collateral = crate::collateral::real_token_adapter(&env);
+    if collateral.is_none() {
+        let current_balance = crate::common::balance(env.clone(), admin.clone());
+        if current_balance < amount {
+            return Err(ContractError::InsufficientBalance);
+        }
+        let new_balance = current_balance
+            .checked_sub(amount)
+            .ok_or(ContractError::InsufficientBalance)?;
+        crate::common::_set_balance(&env, admin.clone(), new_balance);
     }
-    let new_balance = current_balance
-        .checked_sub(amount)
-        .ok_or(ContractError::InsufficientBalance)?;
-    crate::common::_set_balance(&env, admin.clone(), new_balance);
 
     // Credit insurance fund
     let fund_key = _fund_balance_key(&env);
@@ -395,6 +400,10 @@ pub fn top_up_insurance_fund(env: Env, amount: i128) -> Result<(), ContractError
         .ok_or(ContractError::Overflow)?;
     env.storage().persistent().set(&fund_key, &new_fund);
     _extend_persistent_ttl(&env, &fund_key);
+
+    if let Some(adapter) = &collateral {
+        adapter.lock(&env, &admin, amount)?;
+    }
 
     #[allow(deprecated)]
     env.events().publish(
@@ -448,10 +457,16 @@ pub fn withdraw_insurance_fund(
     env.storage().persistent().set(&fund_key, &new_fund);
     _extend_persistent_ttl(&env, &fund_key);
 
-    // Credit recipient's balance
-    let recipient_bal = crate::common::balance(env.clone(), recipient.clone());
-    let new_recipient_bal = payout_add(recipient_bal, amount)?;
-    crate::common::_set_balance(&env, recipient.clone(), new_recipient_bal);
+    // Credit recipient: internal balance (virtual) or a token transfer as the
+    // final interaction (RealToken, Issue #947).
+    match crate::collateral::real_token_adapter(&env) {
+        Some(adapter) => adapter.payout(&env, &recipient, amount)?,
+        None => {
+            let recipient_bal = crate::common::balance(env.clone(), recipient.clone());
+            let new_recipient_bal = payout_add(recipient_bal, amount)?;
+            crate::common::_set_balance(&env, recipient.clone(), new_recipient_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(
@@ -487,10 +502,16 @@ pub fn execute_withdraw_insurance_fund(
     env.storage().persistent().set(&fund_key, &new_fund);
     _extend_persistent_ttl(env, &fund_key);
 
-    // Credit recipient's balance
-    let recipient_bal = crate::common::balance(env.clone(), recipient.clone());
-    let new_recipient_bal = payout_add(recipient_bal, amount)?;
-    crate::common::_set_balance(env, recipient.clone(), new_recipient_bal);
+    // Credit recipient: internal balance (virtual) or a token transfer as the
+    // final interaction (RealToken, Issue #947).
+    match crate::collateral::real_token_adapter(env) {
+        Some(adapter) => adapter.payout(env, recipient, amount)?,
+        None => {
+            let recipient_bal = crate::common::balance(env.clone(), recipient.clone());
+            let new_recipient_bal = payout_add(recipient_bal, amount)?;
+            crate::common::_set_balance(env, recipient.clone(), new_recipient_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(

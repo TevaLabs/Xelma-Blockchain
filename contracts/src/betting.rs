@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::access_control::_enforce_access_control;
 use crate::admin::{_ensure_normal_mode, _ensure_not_paused, _require_supported_schema};
+use crate::collateral::{real_token_adapter, CollateralAdapter};
 use crate::common::{
     _accumulate_pending, _current_epoch_id, _emit_action_rejected, _enforce_min_bet,
     _extend_persistent_ttl, _set_balance, assert_no_active_round, balance, BPS_DENOMINATOR,
@@ -351,8 +352,11 @@ pub fn place_bet(
         return Err(ContractError::BettingClosed);
     }
 
+    // RealToken mode pulls the stake from the user's wallet at the end of the
+    // call (CEI); Virtual mode keeps the internal-balance debit (Issue #947).
+    let collateral = real_token_adapter(&env);
     let user_balance = balance(env.clone(), user.clone());
-    if user_balance < amount {
+    if collateral.is_none() && user_balance < amount {
         return Err(ContractError::InsufficientBalance);
     }
 
@@ -363,10 +367,12 @@ pub fn place_bet(
     }
 
     // Deduct balance
-    let new_balance = user_balance
-        .checked_sub(amount)
-        .ok_or(ContractError::Overflow)?;
-    _set_balance(&env, user.clone(), new_balance);
+    if collateral.is_none() {
+        let new_balance = user_balance
+            .checked_sub(amount)
+            .ok_or(ContractError::Overflow)?;
+        _set_balance(&env, user.clone(), new_balance);
+    }
 
     // Write single-user position key
     let position = UserPosition {
@@ -405,6 +411,11 @@ pub fn place_bet(
     env.storage()
         .persistent()
         .set(&DataKeyCore::ActiveRound, &round);
+
+    // ── Interaction: escrow the stake (RealToken only) ──────────────────────
+    if let Some(adapter) = &collateral {
+        adapter.lock(&env, &user, amount)?;
+    }
 
     let side_value: u32 = match side {
         BetSide::Up => 0,
@@ -514,16 +525,19 @@ pub fn place_precision_prediction(
         return Err(ContractError::PrecisionCapExceeded);
     }
 
+    let collateral = real_token_adapter(&env);
     let user_balance = balance(env.clone(), user.clone());
-    if user_balance < amount {
+    if collateral.is_none() && user_balance < amount {
         return Err(ContractError::InsufficientBalance);
     }
 
     // Deduct balance
-    let new_balance = user_balance
-        .checked_sub(amount)
-        .ok_or(ContractError::Overflow)?;
-    _set_balance(&env, user.clone(), new_balance);
+    if collateral.is_none() {
+        let new_balance = user_balance
+            .checked_sub(amount)
+            .ok_or(ContractError::Overflow)?;
+        _set_balance(&env, user.clone(), new_balance);
+    }
 
     // Write single-user prediction key
     let prediction = PrecisionPrediction {
@@ -538,6 +552,11 @@ pub fn place_precision_prediction(
     env.storage()
         .persistent()
         .set(&participants_key, &participants);
+
+    // ── Interaction: escrow the stake (RealToken only) ──────────────────────
+    if let Some(adapter) = &collateral {
+        adapter.lock(&env, &user, amount)?;
+    }
 
     #[allow(deprecated)]
     env.events().publish(
@@ -634,8 +653,9 @@ pub fn commit_prediction(
         return Err(ContractError::BettingClosed);
     }
 
+    let collateral = real_token_adapter(&env);
     let user_balance = balance(env.clone(), user.clone());
-    if user_balance < amount {
+    if collateral.is_none() && user_balance < amount {
         return Err(ContractError::InsufficientBalance);
     }
 
@@ -647,10 +667,12 @@ pub fn commit_prediction(
     }
 
     // Deduct balance
-    let new_balance = user_balance
-        .checked_sub(amount)
-        .ok_or(ContractError::Overflow)?;
-    _set_balance(&env, user.clone(), new_balance);
+    if collateral.is_none() {
+        let new_balance = user_balance
+            .checked_sub(amount)
+            .ok_or(ContractError::Overflow)?;
+        _set_balance(&env, user.clone(), new_balance);
+    }
 
     // Store commitment
     let commitment = PrecisionCommitment {
@@ -671,6 +693,11 @@ pub fn commit_prediction(
     env.storage()
         .persistent()
         .set(&participants_key, &participants);
+
+    // ── Interaction: escrow the stake (RealToken only) ──────────────────────
+    if let Some(adapter) = &collateral {
+        adapter.lock(&env, &user, amount)?;
+    }
 
     #[allow(deprecated)]
     env.events().publish(

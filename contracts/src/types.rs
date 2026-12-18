@@ -163,6 +163,12 @@ pub enum DataKeyExt {
     Amendment(u64),
     /// Monotonic counter for amendment IDs (Issue #363).
     NextAmendmentId,
+    /// Stake-weighted oracle committee registry: Vec<CommitteeMember> (Issue #946).
+    CommitteeMembers,
+    /// Committee quorum in basis points of active stake (Issue #946).
+    CommitteeQuorumBps,
+    /// Collateral token (SAC) address; set = RealToken collateral mode (Issue #947).
+    CollateralToken,
 }
 
 /// Parameterised and round-scoped storage keys.
