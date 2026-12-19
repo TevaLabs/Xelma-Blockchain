@@ -344,6 +344,41 @@ Emitted when a user successfully claims pending winnings.
 
 ---
 
+### `("cashout", "early")`
+
+Emitted when a user exits an UpDown round early (PROTOCOL_SPEC I14).
+Not to be confused with `("oracle", "early")`, which concerns oracle rotation.
+
+| Position | Field      | Type      | Description                                                        |
+|----------|------------|-----------|--------------------------------------------------------------------|
+| 0        | `user`     | `Address` | User who cashed out                                                |
+| 1        | `round_id` | `u64`     | Monotonic `Round.round_id` (not `start_ledger`)                    |
+| 2        | `side`     | `u32`     | Side of the exited position: `0` = Up, `1` = Down                  |
+| 3        | `stake`    | `i128`    | Full stake removed from the side's pool, in stroops                |
+| 4        | `cashout`  | `i128`    | Amount credited to pending winnings: `stake - forfeit`, in stroops |
+| 5        | `forfeit`  | `i128`    | Penalty kept by the protocol: `floor(stake × penalty_bps / 10_000)`, in stroops |
+
+`cashout + forfeit == stake` always holds. `penalty_bps` is the value set by
+`set_early_cashout_bps`. `forfeit` can be `0` if the stake is too small for the
+penalty to round up to one stroop.
+
+**Emitted by**: `cash_out_early`. Only allowed in the Running phase
+(`bet_end_ledger <= ledger < end_ledger`) of an UpDown round.
+
+**Emission order** within the call (`("cashout","early")` is always last):
+
+1. `("ins", "fee_coll")`: only when `forfeit > 0` and the insurance split
+   routes a non-zero share to the fund.
+2. `("protocol", "fee_coll")`: only when `forfeit > 0`. `fee_amount` is the
+   ops share of the forfeit and `bps_active` echoes `penalty_bps`.
+3. `("payout", "outcome")` with `outcome_type = 2` (refund) and
+   `gross_payout = cashout`.
+4. `("cashout", "early")`.
+
+**Golden tests**: `tests::event_order_golden::golden_cashout_early_*`.
+
+---
+
 ### `("mint", "initial")`
 
 Emitted when a new user mints their one-time initial vXLM allocation.
@@ -603,7 +638,11 @@ treasury stays flat.
 **Topics**: `("protocol", "fee_coll")`
 **Source contracts**: `VirtualTokenContract`
 **Emitted by**: `_record_winnings_indexed`, `_record_winnings_legacy`,
-`_resolve_precision_mode`, `_resolve_precision_legacy`.
+`_resolve_precision_mode`, `_resolve_precision_legacy`, and `cash_out_early`
+(for the early-exit forfeit; see [`("cashout", "early")`](#cashout-early)).
+When an insurance split is configured, `("ins", "fee_coll")` is emitted
+immediately before this event for the same fee (see
+[Insurance fund events](#insurance-fund-events-issue-367)).
 
 The conservation invariant
 `Σ payout_i + fee_amount == total_pot` holds for every emission. In the
@@ -794,6 +833,155 @@ Published by `approve_gov_proposal` / `execute_gov_proposal` right before they
 return `ProposalExpired`. Because the call fails, the host rolls the event
 back, so **it never reaches the ledger** today. Indexers should derive expiry
 from `expires_at_ledger` in `("gov", "proposed")` instead.
+
+---
+
+## Constitution amendment events (Issue #363)
+
+All constitution events use topic0 `"const"`. Lifecycle and error codes are
+described in [GOVERNANCE.md](../GOVERNANCE.md#constitution-amendments-issue-363).
+Failed calls emit nothing that reaches the ledger.
+
+### `("const", "estab")` — Constitution established
+
+| Position | Field                    | Type   | Description                                  |
+|----------|--------------------------|--------|----------------------------------------------|
+| 0        | `veto_window_ledgers`    | `u32`  | Veto window length; `0` = same ledger only   |
+| 1        | `timelock_ledgers`       | `u32`  | Delay after the veto window before activation |
+| 2        | `dual_approval_required` | `bool` | Stored flag (not yet enforced)               |
+
+**Emitted by**: `establish_constitution` (once per contract).
+
+### `("const", "amend")` — Amendment proposed
+
+| Position | Field                 | Type      | Description                                       |
+|----------|-----------------------|-----------|---------------------------------------------------|
+| 0        | `amendment_id`        | `u64`     | Monotonic id (starts at 1)                        |
+| 1        | `proposer`            | `Address` | Admin or approver                                 |
+| 2        | `parameter_name`      | `Symbol`  | Parameter the amendment targets                   |
+| 3        | `veto_deadline`       | `u32`     | Last ledger a veto is accepted (inclusive)        |
+| 4        | `activation_deadline` | `u32`     | Activation is allowed from `activation_deadline + 1` |
+
+The proposed `new_value` is not in the event; read it with `get_amendment`.
+
+**Emitted by**: `propose_amendment`.
+
+### `("const", "vetoed")` — Amendment vetoed
+
+| Position | Field          | Type      |
+|----------|----------------|-----------|
+| 0        | `amendment_id` | `u64`     |
+| 1        | `vetoer`       | `Address` |
+
+**Emitted by**: `veto_amendment`.
+
+### `("const", "actv")` — Amendment activated
+
+| Position | Field          | Type      | Description               |
+|----------|----------------|-----------|---------------------------|
+| 0        | `amendment_id` | `u64`     |                           |
+| 1        | `activator`    | `Address` |                           |
+| 2        | `ledger`       | `u32`     | Ledger of the activation  |
+
+**Emitted by**: `activate_amendment`.
+
+**Tests**: `tests::governance::test_amendment_*`, `test_constitution_*`.
+
+---
+
+## Insurance fund events (Issue #367)
+
+All insurance events use topic0 `"ins"`. Amounts are in stroops and basis
+points are out of `10_000`. Every `env.events().publish` in
+`contracts/src/insurance.rs` is listed here.
+
+| Topic                   | Emitted by                                                   | Changes fund balance |
+|-------------------------|--------------------------------------------------------------|----------------------|
+| `("ins", "split")`      | `set_insurance_split_bps`, governance `SetInsuranceSplitBps`  | no                   |
+| `("ins", "covcfg")`     | `set_insurance_coverage_bps`, governance `SetInsuranceCoverageBps` | no              |
+| `("ins", "evlist")`     | `set_insurance_eligible_events`                              | no                   |
+| `("ins", "fee_coll")`   | protocol fee collection (settlement and early cash-out)      | +                    |
+| `("ins", "coverage")`   | `cancel_round` with an eligible reason                       | −                    |
+| `("ins", "topup")`      | `top_up_insurance_fund`                                      | +                    |
+| `("ins", "withdraw")`   | `withdraw_insurance_fund`, governance `WithdrawInsuranceFund` | −                   |
+
+A monitor can rebuild the fund balance from `fee_coll`, `coverage`, `topup`
+and `withdraw` alone. Each of these carries the balance after the change as
+its last field.
+
+### `("ins", "split")` — Fee split changed
+
+| Position | Field     | Type  | Description                                  |
+|----------|-----------|-------|----------------------------------------------|
+| 0        | `old_bps` | `u32` | Previous share of protocol fees sent to the fund |
+| 1        | `new_bps` | `u32` | New share (max `5_000`)                      |
+
+### `("ins", "covcfg")` — Coverage ratio changed
+
+| Position | Field     | Type  | Description                                       |
+|----------|-----------|-------|---------------------------------------------------|
+| 0        | `old_bps` | `u32` | Previous coverage paid per refunded stake         |
+| 1        | `new_bps` | `u32` | New coverage (max `10_000`)                       |
+
+### `("ins", "evlist")` — Eligible cancel reasons replaced
+
+| Position | Field   | Type  | Description                                      |
+|----------|---------|-------|--------------------------------------------------|
+| 0        | `count` | `u32` | Number of entries in the new whitelist           |
+
+The payload is a one-element tuple holding the list length, not the list. Read
+the entries with `get_insurance_eligible_events`. Discriminants:
+`0` OracleOutage, `1` OracleDeviation, `2` FallbackRefund. They correspond to
+`cancel_round` reasons `1`, `2` and `3`.
+
+### `("ins", "fee_coll")` — Fee share credited to the fund
+
+| Position | Field              | Type   | Description                          |
+|----------|--------------------|--------|--------------------------------------|
+| 0        | `round_id`         | `u64`  | Round whose fee was split            |
+| 1        | `insurance_amount` | `i128` | `floor(fee × split_bps / 10_000)`     |
+| 2        | `new_fund_balance` | `i128` | Fund balance after the credit         |
+
+Emitted only when the split is non-zero and the share rounds up to at least
+one stroop. It is always immediately followed by `("protocol", "fee_coll")`
+for the same fee, whose `fee_amount` is the remaining ops share.
+
+### `("ins", "coverage")` — Coverage paid on an eligible cancel
+
+| Position | Field              | Type   | Description                                         |
+|----------|--------------------|--------|-----------------------------------------------------|
+| 0        | `round_id`         | `u64`  | Cancelled round                                     |
+| 1        | `distributed`      | `i128` | Amount taken from the fund, capped at its balance   |
+| 2        | `new_fund_balance` | `i128` | Fund balance after the payout                       |
+
+Emitted inside `cancel_round` when the reason is whitelisted, `coverage_bps > 0`
+and the fund is non-empty. `distributed` is shared across participants
+pro rata to stake and credited to pending winnings, on top of their refunds.
+
+### `("ins", "topup")` — Admin funded the pool
+
+| Position | Field              | Type      | Description                           |
+|----------|--------------------|-----------|---------------------------------------|
+| 0        | `admin`            | `Address` | Admin whose vXLM balance was debited  |
+| 1        | `amount`           | `i128`    | Amount added                          |
+| 2        | `new_fund_balance` | `i128`    | Fund balance after the top-up         |
+
+### `("ins", "withdraw")` — Fund withdrawn
+
+| Position | Field              | Type      | Description                            |
+|----------|--------------------|-----------|----------------------------------------|
+| 0        | `recipient`        | `Address` | Credited via pending winnings          |
+| 1        | `amount`           | `i128`    | Amount withdrawn                       |
+| 2        | `new_fund_balance` | `i128`    | Fund balance after the withdrawal      |
+
+There are two paths with the same payload. The direct path,
+`withdraw_insurance_fund`, is only available while no governance approver is
+set; otherwise it returns `GovUnauthorized`. The governance path
+(`WithdrawInsuranceFund`, action code `7`) is followed in the same call by
+`("gov", "executed")`.
+
+**Golden tests**: `tests::event_order_golden::golden_insurance_*`, plus
+`golden_cashout_early_down_with_insurance_split` for `fee_coll`.
 
 ---
 
