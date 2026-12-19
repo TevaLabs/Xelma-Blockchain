@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Golden field-order tests for governance, TTL and season events (Issue #568).
+//! Golden field-order tests for governance, TTL and season events (Issue #568),
+//! early cash-out (Issue #949) and insurance fund events (Issue #950).
 //!
 //! Indexers decode these events positionally, so the topic symbols, the
 //! number of payload fields and their order are part of the public API
@@ -399,4 +400,231 @@ fn golden_season_reset_with_participants_matches_archive() {
         (sid, nsid, ended, count),
         (new_season, third, ctx.env.ledger().sequence(), 0u32)
     );
+}
+
+// ─── Early cash-out (Issue #949) ─────────────────────────────────────────────
+
+/// Opens a round with `user` staking `stake` on `side` (plus a counterparty
+/// on the other side) and moves the ledger into the Running phase, where
+/// early cash-out is allowed.
+fn running_round_with_stake(ctx: &Ctx, user: &Address, side: BetSide, stake: i128) -> u64 {
+    let other = Address::generate(&ctx.env);
+    ctx.client.mint_initial(user);
+    ctx.client.mint_initial(&other);
+    ctx.client.create_round(&1_0000000, &None);
+    let other_side = match side {
+        BetSide::Up => BetSide::Down,
+        BetSide::Down => BetSide::Up,
+    };
+    ctx.client.place_bet(user, &stake, &side);
+    ctx.client.place_bet(&other, &10_0000000, &other_side);
+    let round = ctx.client.get_active_round().unwrap();
+    ctx.env
+        .ledger()
+        .with_mut(|li| li.sequence_number = round.bet_end_ledger);
+    round.round_id
+}
+
+/// `("cashout","early")` is the last event of `cash_out_early`. The forfeit is
+/// booked first through the protocol-fee path, then the refund outcome record.
+#[test]
+fn golden_cashout_early_up_with_forfeit() {
+    let ctx = setup();
+    ctx.client.set_early_cashout_bps(&Some(500u32)); // 5% penalty
+    let user = Address::generate(&ctx.env);
+    let round_id = running_round_with_stake(&ctx, &user, BetSide::Up, 20_0000000);
+    let treasury_before = ctx.client.get_protocol_fee_treasury();
+
+    ctx.client.cash_out_early(&user);
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (sym(&ctx.env, "protocol"), symbol_short!("fee_coll")),
+            (symbol_short!("payout"), symbol_short!("outcome")),
+            (symbol_short!("cashout"), symbol_short!("early")),
+        ],
+    );
+
+    // ("payout","outcome"): (round_id, mode, user, gross_payout, outcome_type)
+    let (rid, mode, who, gross, outcome_type): (u64, u32, Address, i128, u32) =
+        decode(&ctx.env, &data[1]);
+    assert_eq!(
+        (rid, mode, who, gross, outcome_type),
+        (round_id, 0, user.clone(), 19_0000000, 2) // UpDown, refund
+    );
+
+    // ("protocol","fee_coll"): (round_id, ops_amount, new_treasury, bps, model)
+    let (rid, ops_amount, new_treasury, bps, model): (u64, i128, i128, u32, u32) =
+        decode(&ctx.env, &data[0]);
+    assert_eq!(
+        (rid, ops_amount, new_treasury, bps, model),
+        (round_id, 1_0000000, treasury_before + 1_0000000, 500, 0)
+    );
+
+    // ("cashout","early"): (user, round_id, side, stake, cashout, forfeit)
+    let (who, rid, side, stake, cashout, forfeit): (Address, u64, u32, i128, i128, i128) =
+        decode(&ctx.env, &data[2]);
+    assert_eq!(who, user);
+    assert_eq!(rid, round_id);
+    assert_eq!(side, 0); // 0 = Up
+    assert_eq!(stake, 20_0000000);
+    assert_eq!(cashout, 19_0000000);
+    assert_eq!(forfeit, 1_0000000);
+    assert_eq!(cashout + forfeit, stake);
+}
+
+/// With an insurance split configured, the insurance share of the forfeit is
+/// announced before the protocol fee, and the side slot carries `1` for Down.
+#[test]
+fn golden_cashout_early_down_with_insurance_split() {
+    let ctx = setup();
+    ctx.client.set_early_cashout_bps(&Some(1_000u32)); // 10% penalty
+    ctx.client.set_insurance_split_bps(&2_000u32); // 20% of fees to insurance
+    let user = Address::generate(&ctx.env);
+    let round_id = running_round_with_stake(&ctx, &user, BetSide::Down, 10_0000000);
+
+    ctx.client.cash_out_early(&user);
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (symbol_short!("ins"), symbol_short!("fee_coll")),
+            (sym(&ctx.env, "protocol"), symbol_short!("fee_coll")),
+            (symbol_short!("payout"), symbol_short!("outcome")),
+            (symbol_short!("cashout"), symbol_short!("early")),
+        ],
+    );
+
+    // forfeit = 1_0000000 → insurance 2_000000, ops 8_000000
+    let (rid, insurance_amount, fund): (u64, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!(
+        (rid, insurance_amount, fund),
+        (round_id, 2_000000, 2_000000)
+    );
+    let (_, ops_amount, _, _, _): (u64, i128, i128, u32, u32) = decode(&ctx.env, &data[1]);
+    assert_eq!(ops_amount, 8_000000);
+
+    let (who, rid, side, stake, cashout, forfeit): (Address, u64, u32, i128, i128, i128) =
+        decode(&ctx.env, &data[3]);
+    assert_eq!(
+        (who, rid, side, stake, cashout, forfeit),
+        (user, round_id, 1, 10_0000000, 9_0000000, 1_0000000)
+    );
+}
+
+// ─── Insurance fund (Issue #950) ─────────────────────────────────────────────
+
+#[test]
+fn golden_insurance_split_and_coverage_config() {
+    let ctx = setup();
+
+    ctx.client.set_insurance_split_bps(&2_000u32);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("split"))]);
+    // (old_bps, new_bps)
+    let (old, new): (u32, u32) = decode(&ctx.env, &data[0]);
+    assert_eq!((old, new), (0, 2_000));
+
+    ctx.client.set_insurance_split_bps(&3_000u32);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("split"))]);
+    let (old, new): (u32, u32) = decode(&ctx.env, &data[0]);
+    assert_eq!((old, new), (2_000, 3_000));
+
+    ctx.client.set_insurance_coverage_bps(&5_000u32);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("covcfg"))]);
+    let (old, new): (u32, u32) = decode(&ctx.env, &data[0]);
+    assert_eq!((old, new), (0, 5_000));
+
+    // Payload is a one-element tuple holding the list length, not the list.
+    ctx.client
+        .set_insurance_eligible_events(&vec![&ctx.env, 0u32, 2u32]);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("evlist"))]);
+    let (count,): (u32,) = decode(&ctx.env, &data[0]);
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn golden_insurance_topup_and_direct_withdraw() {
+    let ctx = setup();
+    ctx.client.mint_initial(&ctx.admin);
+
+    ctx.client.top_up_insurance_fund(&100_0000000);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("topup"))]);
+    // (admin, amount, new_fund)
+    let (admin, amount, fund): (Address, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!(
+        (admin, amount, fund),
+        (ctx.admin.clone(), 100_0000000, 100_0000000)
+    );
+
+    // Direct path: only available while no governance approver is set.
+    let recipient = Address::generate(&ctx.env);
+    ctx.client.withdraw_insurance_fund(&recipient, &30_0000000);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("ins"), symbol_short!("withdraw"))]);
+    // (recipient, amount, new_fund)
+    let (to, amount, fund): (Address, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!((to, amount, fund), (recipient, 30_0000000, 70_0000000));
+}
+
+/// The governance path emits the same `("ins","withdraw")` payload, followed
+/// by the `("gov","executed")` receipt (action code 7).
+#[test]
+fn golden_insurance_withdraw_via_governance() {
+    let ctx = setup();
+    ctx.client.mint_initial(&ctx.admin);
+    ctx.client.top_up_insurance_fund(&50_0000000);
+    let approver = Address::generate(&ctx.env);
+    ctx.client.set_gov_approver(&approver);
+
+    let recipient = Address::generate(&ctx.env);
+    let id = ctx.client.propose_gov_action(
+        &ctx.admin,
+        &GovAction::WithdrawInsuranceFund(recipient.clone(), 20_0000000),
+        &None,
+    );
+    ctx.client.approve_gov_proposal(&approver, &id);
+    ctx.client.execute_gov_proposal(&ctx.admin, &id);
+
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (symbol_short!("ins"), symbol_short!("withdraw")),
+            (symbol_short!("gov"), symbol_short!("executed")),
+        ],
+    );
+    let (to, amount, fund): (Address, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!((to, amount, fund), (recipient, 20_0000000, 30_0000000));
+    let (pid, executor, action_code): (u64, Address, u32) = decode(&ctx.env, &data[1]);
+    assert_eq!((pid, executor, action_code), (id, ctx.admin.clone(), 7));
+}
+
+/// A cancel with a whitelisted reason pays coverage from the fund and
+/// announces it with `("ins","coverage")` inside `cancel_round`.
+#[test]
+fn golden_insurance_coverage_on_eligible_cancel() {
+    let ctx = setup();
+    ctx.client.mint_initial(&ctx.admin);
+    ctx.client.top_up_insurance_fund(&100_0000000);
+    ctx.client.set_insurance_coverage_bps(&1_000u32); // 10% of each stake
+    ctx.client
+        .set_insurance_eligible_events(&vec![&ctx.env, 0u32]); // OracleOutage
+
+    let up = Address::generate(&ctx.env);
+    let down = Address::generate(&ctx.env);
+    ctx.client.mint_initial(&up);
+    ctx.client.mint_initial(&down);
+    ctx.client.create_round(&1_0000000, &None);
+    ctx.client.place_bet(&up, &10_0000000, &BetSide::Up);
+    ctx.client.place_bet(&down, &30_0000000, &BetSide::Down);
+    let round_id = ctx.client.get_active_round().unwrap().round_id;
+
+    ctx.client.cancel_round(&1u32); // reason 1 → OracleOutage
+    let events = last_call_events(&ctx);
+    let coverage: StdVec<_> = events
+        .iter()
+        .filter(|(t0, t1, _)| *t0 == symbol_short!("ins") && *t1 == symbol_short!("coverage"))
+        .collect();
+    assert_eq!(coverage.len(), 1, "exactly one coverage event per cancel");
+    // (round_id, distributed, new_fund_balance)
+    let (rid, distributed, fund): (u64, i128, i128) = decode(&ctx.env, &coverage[0].2);
+    assert_eq!((rid, distributed, fund), (round_id, 4_0000000, 96_0000000));
+    assert_eq!(ctx.client.get_insurance_fund_balance(), 96_0000000);
 }

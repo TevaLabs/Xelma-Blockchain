@@ -1039,11 +1039,14 @@ pub enum AmendmentStatus {
     Pending = 0,
     /// Veto has been exercised, proposal is cancelled
     Vetoed = 1,
-    /// Timelock period has elapsed, ready for activation
+    /// Timelock period has elapsed, ready for activation. Only reported by
+    /// `get_amendment`; storage keeps `Pending` until activation.
     ActivationReady = 2,
-    /// Amendment has been activated and parameter changed
+    /// Amendment has been activated. Note: activation currently records the
+    /// status only; it does not yet apply `new_value` to the parameter.
     Activated = 3,
-    /// Amendment expired before activation
+    /// Amendment expired before activation. Reserved: no code path currently
+    /// produces it (amendments have no activation expiry).
     Expired = 4,
 }
 

@@ -682,18 +682,22 @@ pub fn activate_amendment(
 }
 
 /// Retrieves an amendment proposal record by ID.
+///
+/// This is a pure read. A `Pending` amendment whose timelock has elapsed
+/// (`current_ledger > activation_deadline_ledger`) is reported as
+/// `ActivationReady`; the stored status stays `Pending` so that
+/// `activate_amendment` can still act on it. Earlier versions wrote
+/// `Expired` to storage here, at exactly the point activation became legal,
+/// so a single read permanently blocked activation.
 pub fn get_amendment(env: Env, amendment_id: u64) -> Option<Amendment> {
     let a_key = DataKeyCore::Ext(DataKeyExt::Amendment(amendment_id));
-    _extend_persistent_ttl(&env, &a_key);
     let mut amendment: Amendment = env.storage().persistent().get(&a_key)?;
+    _extend_persistent_ttl(&env, &a_key);
 
-    let current_ledger = env.ledger().sequence();
     if amendment.status == AmendmentStatus::Pending
-        && current_ledger > amendment.activation_deadline_ledger
+        && env.ledger().sequence() > amendment.activation_deadline_ledger
     {
-        amendment.status = AmendmentStatus::Expired;
-        env.storage().persistent().set(&a_key, &amendment);
-        _extend_persistent_ttl(&env, &a_key);
+        amendment.status = AmendmentStatus::ActivationReady;
     }
 
     Some(amendment)
