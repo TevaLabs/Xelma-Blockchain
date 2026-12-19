@@ -73,6 +73,60 @@ Read-only functions (`get_*`, `is_*`, `balance`) are excluded.
 
 ---
 
+## Real-Token Collateral Interaction Points (Issue #947)
+
+When the admin sets a SEP-41 token with `set_collateral_token` (one-shot, only
+before the first round), value enters and leaves the contract through token
+`transfer` calls made by `StandardCollateralAdapter`. These are the only
+**external cross-contract interactions** in the contract. Each one is placed
+**after every check and storage effect** of its entrypoint and before the
+final event. A rejected transfer (panic, trap or error inside the token
+contract) is caught with `try_invoke_contract` and returned as
+`CollateralTransferFailed` (103). Because the entrypoint then returns `Err`,
+Soroban discards every storage write and event of the invocation, so a failed
+transfer leaves no partial state.
+
+In virtual mode (no token set, the default) none of these calls happen and
+every path below behaves as before.
+
+| Entrypoint | Effects committed first | Interaction (RealToken only) | Direction |
+|---|---|---|---|
+| `place_bet` | Position, RoundParticipants, pools, exposure (the internal balance is not debited) | `lock(user, amount)` | user → contract |
+| `place_precision_prediction` / `predict_price` | PrecisionPosition, participants, pot | `lock(user, amount)` | user → contract |
+| `commit_prediction` | PrecisionCommitment, pot | `lock(user, amount)` | user → contract |
+| `claim_winnings` | PendingWinnings removed, stats/outcome updated (no internal credit) | `payout(user, pending)` | contract → user |
+| `claim_many` | Same as `claim_winnings`, per round | `payout(user, pending)` per claimed round | contract → user |
+| `withdraw_protocol_fee` | ProtocolFeeTreasury debited | `collect_fee(recipient, amount)` | contract → recipient |
+| `execute_gov_proposal` (`WithdrawProtocolFee`) | ProtocolFeeTreasury debited | `collect_fee(recipient, amount)` | contract → recipient |
+| `top_up_insurance_fund` | Insurance fund credited (no internal debit) | `lock(admin, amount)` | admin → contract |
+| `withdraw_insurance_fund` / `execute_gov_proposal` (`WithdrawInsuranceFund`) | Insurance fund debited | `payout(recipient, amount)` | contract → recipient |
+| `reclaim_expired_pending_winnings` | PendingWinnings and its timestamp removed | `payout(admin, pending)` | contract → admin |
+
+Refunds from `cancel_round`, void and one-sided rounds, and early cash-outs all
+accrue to `PendingWinnings`. Their tokens therefore leave through
+`claim_winnings` / `claim_many` above; `cancel_round` itself makes no token
+call. `mint_initial` only credits the internal ledger, which is unused in
+RealToken mode.
+
+**Tests** (`contracts/src/tests/collateral_real_token.rs`):
+
+| Test | What it verifies |
+|---|---|
+| `virtual_mode_is_the_default` | No token set: internal balances behave as before |
+| `real_token_bets_escrow_tokens_and_claims_pay_them_out` | Stakes move into escrow; claim pays out; a second claim is a no-op |
+| `claim_many_pays_every_user_in_tokens` | Batch claim transfers per user |
+| `precision_and_commit_paths_also_lock_tokens` | Precision and commit-reveal stakes are escrowed |
+| `rejected_lock_reverts_the_bet_without_any_state_change` | Transfer fails mid-`place_bet` → `CollateralTransferFailed`, pools, positions and balances unchanged |
+| `rejected_lock_on_a_failing_token_reverts_too` | Same with a token that rejects every transfer |
+| `rejected_payout_keeps_pending_winnings_claimable` | Payout fails → PendingWinnings intact, claim succeeds after recovery |
+| `protocol_fee_withdrawal_transfers_tokens_and_reverts_on_failure` | Treasury debit reverted when `collect_fee` fails |
+| `insurance_top_up_and_withdrawal_move_tokens` | Insurance fund inflow and outflow in tokens |
+| `rejected_insurance_transfers_revert_the_fund_update` | Fund credit or debit reverted when the transfer fails |
+| `expired_pending_winnings_are_reclaimed_in_tokens` | Reclaim pays the admin in tokens |
+| `collateral_token_is_one_shot_and_only_before_the_first_round` | `CollateralModeLocked` after the first set or after any round |
+
+---
+
 ## Violations Fixed
 
 ### SR-2026-06-001 — `claim_winnings`: Effect ordering (Low, Mitigated → Hardened #260)

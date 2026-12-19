@@ -252,9 +252,19 @@ pub fn withdraw_protocol_fee(
     env.storage().persistent().set(&treasury_key, &new_treasury);
     _extend_persistent_ttl(&env, &treasury_key);
 
-    let recipient_bal: i128 = balance(env.clone(), recipient.clone());
-    let new_bal = payout_add(recipient_bal, amount)?;
-    _set_balance(&env, recipient.clone(), new_bal);
+    // RealToken mode transfers the fee out of escrow (Issue #947); Virtual
+    // mode credits the recipient's internal balance as before.
+    match crate::collateral::real_token_adapter(&env) {
+        Some(adapter) => {
+            use crate::collateral::CollateralAdapter;
+            adapter.collect_fee(&env, &recipient, amount)?;
+        }
+        None => {
+            let recipient_bal: i128 = balance(env.clone(), recipient.clone());
+            let new_bal = payout_add(recipient_bal, amount)?;
+            _set_balance(&env, recipient.clone(), new_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(

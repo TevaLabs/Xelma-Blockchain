@@ -10,6 +10,7 @@ mod cancel_refund_matrix;
 mod cei_ordering;
 mod chaos_recovery;
 mod claim_many;
+mod collateral_real_token;
 mod commit_reveal_e2e;
 // mod commit_reveal_e2e; // upstream bug: all-unrevealed refunds test expects behavior contract doesn't implement
 mod config_helpers;
@@ -42,6 +43,7 @@ mod min_bet;
 mod mode_tests;
 mod one_sided_settlement;
 mod ops_archive_reclaim;
+mod oracle_committee_settlement;
 mod overflow_tests;
 mod pagination_gas_guards;
 mod pause;

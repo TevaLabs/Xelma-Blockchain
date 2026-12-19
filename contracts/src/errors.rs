@@ -123,6 +123,13 @@ pub enum ContractError {
     InvalidAmount = 101,
     /// The close-buffer has frozen betting before the round's betting window ends.
     BettingClosed = 102,
+    /// A RealToken collateral transfer (lock, payout or fee) failed: the
+    /// token contract rejected it, e.g. insufficient token balance or missing
+    /// authorization. Nothing in the call is committed (Issue #947).
+    CollateralTransferFailed = 103,
+    /// The collateral token can only be configured once, on a fresh
+    /// deployment with no round ever created (Issue #947).
+    CollateralModeLocked = 104,
     /// The dispute window for `void_round` has expired, or dispute windows
     /// are not configured (`dispute_ledgers == 0`).
     DisputeWindowExpired = 91,

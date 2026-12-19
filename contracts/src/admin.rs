@@ -1270,10 +1270,19 @@ pub fn reclaim_expired_pending_winnings(env: Env, user: Address) -> Result<i128,
     env.storage().persistent().remove(&pending_key);
     env.storage().persistent().remove(&updated_key);
 
-    // Credit the admin's balance (conservation: funds are not destroyed).
-    let admin_bal = balance(env.clone(), admin.clone());
-    let new_admin_bal = payout_add(admin_bal, pending)?;
-    _set_balance(&env, admin.clone(), new_admin_bal);
+    // Credit the admin (conservation: funds are not destroyed): internal
+    // balance in virtual mode, token transfer in RealToken mode (Issue #947).
+    match crate::collateral::real_token_adapter(&env) {
+        Some(adapter) => {
+            use crate::collateral::CollateralAdapter;
+            adapter.payout(&env, &admin, pending)?
+        }
+        None => {
+            let admin_bal = balance(env.clone(), admin.clone());
+            let new_admin_bal = payout_add(admin_bal, pending)?;
+            _set_balance(&env, admin.clone(), new_admin_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(
