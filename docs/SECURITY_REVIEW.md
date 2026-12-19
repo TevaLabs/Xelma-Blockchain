@@ -76,15 +76,23 @@ The protocol handles unrevealed commitments as follows:
 
 ## Build Verification
 
-⚠️ **Pre-existing blocker on upstream/main**: `contracts/src/settlement.rs`
-contains duplicate `void_round` / `finalize_round` function definitions and
-other structural errors that prevent `cargo check` from succeeding. This
-blocker was present before this branch was created. The adversarial test
-code is syntactically and semantically correct by inspection, but test
-execution cannot be verified until the upstream compilation errors are
-resolved.
+**Verified against:** `main` commit `0fea255` (2026-12-19)
+
+The earlier compile-blocker note regarding duplicate `void_round` / `finalize_round`
+definitions in `contracts/src/settlement.rs` is resolved: `contracts/src/settlement.rs`
+contains a single definition of each function, and the contract library compiles
+cleanly to Soroban WASM.
+
+In CI run [`50481716863`](https://github.com/TevaLabs/Xelma-Blockchain/actions/runs/50481716863)
+on `0fea255`:
+
+- **Passing:** `Contract Build` (`cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked`), `WASM Size Gate`, `Bindings Build`, `Bindings Tests`, `Bindings Vitest`, `Parity Check`, and `Error Code Parity`.
+- **Current test-target note:** `cargo test --workspace --locked` on `0fea255` currently fails while compiling `contracts/src/tests/fuzz_lifecycle.rs` due to duplicate `std` imports (`error[E0252]` for `env`, `format`, `ToString`, `vec`, `Vec`), unrelated to `contracts/src/settlement.rs`.
 
 ```bash
-# This will fail due to pre-existing settlement.rs errors on upstream/main:
-cargo check --package xelma-contract --locked
+# Contract release WASM build (passes on 0fea255):
+cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked
+
+# Adversarial suite (once fuzz_lifecycle.rs duplicate imports are cleaned up):
+cargo test --package xelma-contract --lib tests::adversarial --locked -- --nocapture
 ```

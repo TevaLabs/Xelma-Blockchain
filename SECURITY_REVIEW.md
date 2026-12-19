@@ -1,11 +1,12 @@
 # Security Review - XLM Prediction Market Contract
 
-**Review date:** 2026-09-25
+**Review date:** 2026-12-19
+**Baseline commit:** `0fea255` (`main`)
 **Contributor / owner:** Xelma maintainers
 **Reviewer context:** Focused maintainer security refresh of the current Soroban contract, Rust tests, and generated TypeScript bindings. This is not an external audit.  
 **Contract:** Soroban XLM prediction market, dual-mode Up/Down and Precision  
 **Current confidence:** High for testnet / integration use; external audit recommended before mainnet.  
-**Overall status:** No open findings; 3 accepted design risks remain; an external audit is required before mainnet.
+**Overall status:** No open findings; 2 accepted design risks remain; 13 findings mitigated; an external audit is required before mainnet.
 
 ## Scope
 
@@ -13,8 +14,8 @@ Reviewed files:
 
 | Area | Files | Coverage |
 | --- | --- | --- |
-| Contract modules | `contracts/src/{access_control,admin,betting,collateral,common,config,contract,errors,governance,insurance,leaderboard,math_common,oracle_committee,queries,settlement,settlement_math,storage,types}.rs` | Access control, lifecycle, governance, insurance, queries, settlement, storage, and math |
-| Contract tests | `contracts/src/tests/*.rs` | 51 registered top-level modules covering unit, security, property, storage, adversarial, and cost tests |
+| Contract modules | `contracts/src/{access_control,admin,betting,collateral,common,config,contract,errors,fee_incidence,governance,insurance,leaderboard,math_common,oracle_committee,queries,settlement,settlement_math,storage,types}.rs` | Access control, lifecycle, fee incidence, governance, insurance, queries, settlement, storage, and math |
+| Contract tests | `contracts/src/tests/*.rs` | 61 registered top-level modules covering unit, security, property, storage, adversarial, and cost tests |
 | Replay engine | `replay-engine/src/*.rs`, `replay-engine/tests/*.rs` | Deterministic off-chain settlement replay and parity fixtures |
 | Bindings | `bindings/src/index.ts`, `bindings/src/parity.js`, `bindings/package.json`, `docs/CONTRACT_ERRORS.md` | Public method surface and Rust/TypeScript/docs error parity |
 | Supporting docs | `README.md`, `STORAGE_DESIGN.md`, `ROUND_LIFECYCLE.md`, `MIGRATION.md`, `docs/CONTRIBUTOR_MAP.md` | Architecture and operational context |
@@ -36,18 +37,18 @@ Out of scope:
 
 | Metric | Current value | Notes |
 | --- | ---: | --- |
-| Contract implementation size | 1,716 LOC | `contracts/src/contract.rs` |
-| Contract source modules | 18 feature modules + `lib.rs` | Current module map listed in Scope above |
-| Common utilities & constants size | 235 LOC | `contracts/src/common.rs` |
-| Error enum size | 80 variants | `contracts/src/errors.rs` |
-| Type definitions size | 1,079 LOC | `contracts/src/types.rs` |
-| TypeScript bindings size | 1,480 LOC | `bindings/src/index.ts` |
-| Registered contract test modules | 51 | Direct `mod` entries in `contracts/src/tests/mod.rs` |
-| Declared contract tests | 767 | `#[test]` declarations under `contracts/src/tests/` after the pagination guard additions |
-| Declared replay-engine tests | 8 | `#[test]` declarations under `replay-engine/` |
-| Public contract methods | 185 | Public functions in the contract implementation; checked against bindings |
+| Contract implementation size | 1,679 LOC | `contracts/src/contract.rs` |
+| Contract source modules | 19 feature modules + `lib.rs` | Current module map listed in Scope above |
+| Common utilities & constants size | 244 LOC | `contracts/src/common.rs` |
+| Error enum size | 83 variants | `contracts/src/errors.rs` |
+| Type definitions size | 1,134 LOC | `contracts/src/types.rs` |
+| TypeScript bindings size | 2,897 LOC | `bindings/src/index.ts` |
+| Registered contract test modules | 61 | Direct `mod` entries in `contracts/src/tests/mod.rs` |
+| Declared contract tests | 861 | `#[test]` declarations under `contracts/src/tests/` at `0fea255` |
+| Declared replay-engine tests | 10 | `#[test]` declarations under `replay-engine/` |
+| Public contract methods | 194 | Public functions in `contracts/src/contract.rs`; checked against bindings |
 | Error parity | Rust ↔ TypeScript ↔ docs | CI parses all three error registries and fails on drift |
-| Method parity | Failing on upstream `main` | 71 public contract methods are absent from the bindings `fromJSON` map |
+| Method parity | Passing (Rust ↔ TS ↔ WASM) | `SR-2026-09-001` mitigated in `#944`; `test:parity` and `test:wasm` pass in CI |
 
 Test distribution:
 
@@ -69,8 +70,8 @@ Test distribution:
 | `adversarial.rs` + `adversarial/` | 21 | Sybil, sniping, oracle, lifecycle, precision, and economic attacks |
 | `cost_benchmarks.rs` + `pagination_gas_guards.rs` | 17 | CPU/memory ceilings and adversarial query limits |
 
-Counts are source declarations produced with
-`rg '^\s*#\[test\]' contracts/src/tests --glob '*.rs'`; the 767 total includes
+Counts are source declarations produced at `0fea255` (`2026-12-19`) with
+`rg '^\s*#\[test\]' contracts/src/tests --glob '*.rs'`; the 861 total includes
 all remaining specialized modules not expanded in this summary table.
 
 ## Adversarial Simulation Suite (Issue #372)
@@ -156,9 +157,9 @@ Soroban-specific risk considerations:
 | Status | Critical | High | Medium | Low | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Open | 0 | 0 | 0 | 0 | 0 |
-| Accepted risk | 0 | 0 | 1 | 2 | 3 |
-| Mitigated | 0 | 3 | 6 | 3 | 12 |
-| **Total** | **0** | **3** | **7** | **5** | **15** |
+| Accepted risk | 0 | 0 | 1 | 1 | 2 |
+| Mitigated | 0 | 3 | 7 | 3 | 13 |
+| **Total** | **0** | **3** | **8** | **4** | **15** |
 
 ## Current Security Posture
 
@@ -193,12 +194,16 @@ WASM_PATH=target/wasm32v1-none/release/xelma_contract.wasm npm --prefix bindings
 Tests  3 passed (3)
 ```
 
-Both the method and error portions pass, closing SR-2026-09-001. The source tree
-currently declares 767 contract tests and 8 replay-engine tests.
-Execution is temporarily blocked on upstream `main` by unrelated pre-existing
-compile errors (including duplicate adversarial module paths and malformed
-governance doc comments). Counts above describe the current source inventory,
-not a claim that the broken baseline completed a test run.
+Both the method and error portions pass, closing SR-2026-09-001. At `main`
+commit `0fea255` (2026-12-19, CI run `50481716863`), the source tree declares
+861 contract tests and 10 replay-engine tests; `Contract Build`, `WASM Size Gate`,
+`Bindings Build`, `Bindings Tests`, `Bindings Vitest`, `Parity Check`, and
+`Error Code Parity` all pass (and `contracts/src/settlement.rs` no longer has
+duplicate `void_round`/`finalize_round` definitions). Workspace `cargo test`
+execution on `0fea255` is currently blocked only by an unrelated duplicate-import
+compile error (`error[E0252]` for `env`, `format`, `ToString`, `vec`, `Vec`) in
+`contracts/src/tests/fuzz_lifecycle.rs`. Counts above describe the verified
+source inventory at `0fea255`.
 
 ## Follow-Up Backlog
 
