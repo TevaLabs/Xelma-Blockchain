@@ -1049,3 +1049,93 @@ proptest! {
         }
     }
 }
+
+/// Shared-vector parity check inside `conservation`: runs every
+/// `precision_mixed_reveal_forfeit` vector from
+/// `contracts/test_vectors/settlement_math.json` through both
+/// `reference_model::ref_precision_mixed_reveal_settle` and the on-chain
+/// `resolve_round` path, asserting exact per-participant + treasury parity and
+/// total-in == total-out conservation.
+#[test]
+fn precision_mixed_reveal_forfeit_vectors_match_reference_model() {
+    let vectors = super::settlement_math_vectors::load_vectors();
+    for case in vectors.precision_mixed_reveal_forfeit {
+        let ref_entries: std::vec::Vec<super::reference_model::RefPrecisionEntry> = case
+            .entries
+            .iter()
+            .map(|e| super::reference_model::RefPrecisionEntry {
+                predicted_price: e.predicted_price,
+                amount: e.amount,
+                revealed: e.revealed,
+            })
+            .collect();
+        let (ref_payouts, ref_fee) = super::reference_model::ref_precision_mixed_reveal_settle(
+            &ref_entries,
+            case.final_price,
+            case.fee_bps,
+        );
+        assert_eq!(ref_payouts, case.expected_payouts, "case '{}'", case.name);
+        assert_eq!(ref_fee, case.expected_fee, "case '{}'", case.name);
+
+        let env = Env::default();
+        let (client, contract_id, _admin, _oracle) = setup_contract(&env);
+        if let Some(bps) = case.fee_bps {
+            set_fee_bps_now(&env, &contract_id, bps);
+        }
+
+        let mut raw_users = soroban_sdk::Vec::new(&env);
+        for _ in 0..case.entries.len() {
+            let user = Address::generate(&env);
+            client.mint_initial(&user);
+            raw_users.push_back(user);
+        }
+        let sorted_users = crate::common::sort_addresses(raw_users);
+
+        client.create_round(&case.final_price.max(1), &Some(1));
+        let mut salts = std::vec::Vec::with_capacity(case.entries.len());
+        for (i, entry) in case.entries.iter().enumerate() {
+            let user = sorted_users.get(i as u32).unwrap();
+            let salt = test_salt(&env, (i as u8).wrapping_add(21));
+            client.commit_prediction(
+                &user,
+                &make_commitment(&env, entry.predicted_price, &salt),
+                &entry.amount,
+            );
+            salts.push(salt);
+        }
+
+        env.ledger().with_mut(|li| li.sequence_number = 7);
+        for (i, entry) in case.entries.iter().enumerate() {
+            if entry.revealed {
+                let user = sorted_users.get(i as u32).unwrap();
+                client.reveal_prediction(&user, &entry.predicted_price, &salts[i]);
+            }
+        }
+
+        env.ledger().with_mut(|li| li.sequence_number = 12);
+        let treasury_before = client.get_protocol_fee_treasury();
+        resolve_at(&env, &client, &contract_id, case.final_price);
+        let treasury_delta = client.get_protocol_fee_treasury() - treasury_before;
+
+        assert_eq!(treasury_delta, ref_fee, "case '{}': fee parity", case.name);
+        let mut sum_payouts = 0i128;
+        for (i, expected_payout) in ref_payouts.iter().enumerate() {
+            let user = sorted_users.get(i as u32).unwrap();
+            let payout = client.get_pending_winnings(&user);
+            assert_eq!(
+                payout, *expected_payout,
+                "case '{}': user {} credit parity",
+                case.name, i
+            );
+            sum_payouts += payout;
+        }
+        let total_pot: i128 = case.entries.iter().map(|e| e.amount).sum();
+        super::reference_model::assert_precision_fee_conservation(
+            sum_payouts,
+            treasury_before,
+            treasury_before + treasury_delta,
+            total_pot,
+            &case.name,
+        );
+    }
+}
