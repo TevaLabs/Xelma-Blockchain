@@ -18,14 +18,22 @@
 //! 8. Rejected Dispute Actions Are Inert: a `void_round` at or after the deadline, a
 //!    `finalize_round` before it, or either on an unknown round fails without changing
 //!    any balance, pending amount, fund or staged outcome.
+//!
+//! Protocol-fee timelock actions (Issue #1001) track a shadow model of
+//! `ProtocolFeeBps` across `SetFeeBps`, `ApplyFeeBps`, `CancelFeeBps`,
+//! `AdvanceLedger`, and `UnauthorizedFeeBps`, enforcing invariants (a)–(h):
+//! - (a) Active fee bps never changes except through a successful apply after
+//!   the timelock delay (`CONFIG_TIMELOCK_LEDGERS`).
+//! - (b) Successful apply sets active = previously pending value and clears pending.
+//! - (c) Successful cancel clears pending and leaves active unchanged.
+//! - (d) Apply/cancel with nothing pending fails and changes nothing.
+//! - (e) Apply before the delay elapses fails and changes nothing.
+//! - (f) Out-of-range bps values are rejected and never become pending or active.
+//! - (g) Scheduling while a change is already pending is rejected (does not replace).
+//! - (h) Fee charged on competitive settlement uses the active bps, never pending.
 
 extern crate std;
 
-use std::env;
-use std::format;
-use std::string::ToString;
-use std::vec;
-use std::vec::Vec;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -36,13 +44,19 @@ use std::string::{String, ToString};
 use std::vec;
 use std::vec::Vec;
 
-use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::{Address, Env};
+use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
+use soroban_sdk::{Address, Env, IntoVal};
 
-use crate::common::MAX_DISPUTE_LEDGERS;
+use crate::common::{CONFIG_TIMELOCK_LEDGERS, MAX_DISPUTE_LEDGERS, MAX_PROTOCOL_FEE_BPS};
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
+use crate::errors::ContractError;
+use crate::fee_incidence::FeeIncidence;
+use crate::settlement_math::compute_updown_payouts_with_model;
 use crate::storage::read_pending_outcome;
-use crate::types::{BetSide, OraclePayload, PendingOutcome, RoundArchiveStatus};
+use crate::types::{
+    BetSide, ConfigChangeKind, ConfigChangePayload, OraclePayload, PendingOutcome, Round,
+    RoundArchiveStatus, RoundMode,
+};
 
 /// Base seed for `FUZZ_MODE=fast` when `SEED` is not set. Fast mode is the PR
 /// CI gate, so it is deterministic: the same sequences run on every PR.
@@ -67,6 +81,22 @@ pub enum LifecycleAction {
     },
     SetFeeBps {
         bps: Option<u32>,
+    },
+    /// Apply a scheduled `ProtocolFeeBps` change. `early = true` attempts the
+    /// call at the current ledger; `early = false` advances to activation if
+    /// a change is pending.
+    ApplyFeeBps {
+        early: bool,
+    },
+    /// Cancel a pending `ProtocolFeeBps` change.
+    CancelFeeBps,
+    /// Interleaved ledger advancement to exercise timelock progression.
+    AdvanceLedger {
+        ledgers: u32,
+    },
+    /// Non-admin caller attempting `set_protocol_fee_bps` or `cancel_config_change`.
+    UnauthorizedFeeBps {
+        cancel: bool,
     },
     SetWindows {
         bet_ledgers: u32,
@@ -133,9 +163,22 @@ fn action_generator() -> impl Strategy<Value = LifecycleAction> {
     let amount = 1_0000000i128..=50_0000000i128;
     let fee_bps = prop_oneof![
         Just(None),
+        Just(Some(1)),
         Just(Some(100)),
         Just(Some(500)),
-        Just(Some(1000)),
+        Just(Some(MAX_PROTOCOL_FEE_BPS)),
+        // Out-of-range values that must be rejected without mutating state.
+        Just(Some(0)),
+        Just(Some(MAX_PROTOCOL_FEE_BPS + 1)),
+        Just(Some(10_001)),
+        Just(Some(u32::MAX)),
+    ];
+    let advance_ledgers = prop_oneof![
+        Just(1u32),
+        Just(5u32),
+        Just(50u32),
+        Just(CONFIG_TIMELOCK_LEDGERS / 2),
+        Just(CONFIG_TIMELOCK_LEDGERS),
     ];
     let start_price = 1_0000000u128..=5_0000000u128;
     let target_price = 1_0000000u128..=5_0000000u128;
@@ -155,7 +198,11 @@ fn action_generator() -> impl Strategy<Value = LifecycleAction> {
             amount: a,
             side: if is_up { BetSide::Up } else { BetSide::Down },
         }),
-        1 => fee_bps.prop_map(|bps| LifecycleAction::SetFeeBps { bps }),
+        3 => fee_bps.prop_map(|bps| LifecycleAction::SetFeeBps { bps }),
+        3 => any::<bool>().prop_map(|early| LifecycleAction::ApplyFeeBps { early }),
+        2 => Just(LifecycleAction::CancelFeeBps),
+        2 => advance_ledgers.prop_map(|ledgers| LifecycleAction::AdvanceLedger { ledgers }),
+        1 => any::<bool>().prop_map(|cancel| LifecycleAction::UnauthorizedFeeBps { cancel }),
         1 => (bet_ledgers, run_ledgers).prop_map(|(b, r)| LifecycleAction::SetWindows {
             bet_ledgers: b,
             run_ledgers: r,
@@ -211,6 +258,21 @@ fn dispute_prologue(case: u32) -> Vec<LifecycleAction> {
                 early: false,
             },
         ],
+        2 => vec![
+            LifecycleAction::SetFeeBps { bps: Some(0) },
+            LifecycleAction::SetFeeBps { bps: Some(500) },
+            LifecycleAction::SetFeeBps { bps: Some(250) },
+            LifecycleAction::ApplyFeeBps { early: true },
+            stage,
+            LifecycleAction::FinalizeRound {
+                pick: 0,
+                early: false,
+            },
+            LifecycleAction::ApplyFeeBps { early: false },
+            LifecycleAction::SetFeeBps { bps: Some(300) },
+            LifecycleAction::CancelFeeBps,
+            LifecycleAction::UnauthorizedFeeBps { cancel: false },
+        ],
         _ => Vec::new(),
     }
 }
@@ -265,6 +327,57 @@ struct DisputeCoverage {
     finalized: u32,
     rejected_void: u32,
     rejected_finalize: u32,
+}
+
+/// Coverage counters for protocol-fee timelock paths (Issue #1001).
+#[derive(Debug, Default)]
+struct FeeTimelockCoverage {
+    scheduled: u32,
+    rejected_bounds: u32,
+    rejected_duplicate: u32,
+    applied: u32,
+    rejected_early_apply: u32,
+    rejected_empty_apply: u32,
+    cancelled: u32,
+    rejected_empty_cancel: u32,
+    rejected_late_cancel: u32,
+    unauthorized_rejected: u32,
+    settled_with_pending: u32,
+}
+
+/// Shadow model of `ProtocolFeeBps` timelock state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingFeeShadow {
+    bps: Option<u32>,
+    scheduled_at_ledger: u32,
+    activation_ledger: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FeeTimelockShadow {
+    active_bps: Option<u32>,
+    pending: Option<PendingFeeShadow>,
+}
+
+fn is_valid_fee_bps(bps: Option<u32>) -> bool {
+    match bps {
+        None => true,
+        Some(v) => (1..=MAX_PROTOCOL_FEE_BPS).contains(&v),
+    }
+}
+
+fn expected_updown_fee(round: &Round, final_price: u128, fee_bps: Option<u32>) -> i128 {
+    compute_updown_payouts_with_model(
+        &[],
+        round.price_start,
+        final_price,
+        round.pool_up,
+        round.pool_down,
+        fee_bps,
+        FeeIncidence::FeeOnPot,
+    )
+    .expect("pure updown fee computation must succeed")
+    .fee_amount
 }
 
 /// Value totals the conservation checks compare before and after an action.
@@ -335,6 +448,7 @@ fn fuzz_protocol_lifecycle_invariants() {
 
     let actions_strategy = prop::collection::vec(action_generator(), 1..=seq_len as usize);
     let mut coverage = DisputeCoverage::default();
+    let mut fee_coverage = FeeTimelockCoverage::default();
     for case in 0..cases {
         if only_case.is_some_and(|c| c != case) {
             continue;
@@ -348,9 +462,9 @@ fn fuzz_protocol_lifecycle_invariants() {
             .expect("Failed to generate action tree")
             .current();
         // The first two cases open with a fixed stage→void / stage→finalize
-        // prologue, so every run (including extended mode and SEED replays)
-        // drives both dispute entry points at least once before the random
-        // actions take over.
+        // prologue, and case 2 opens with a fee-timelock prologue, so every run
+        // exercises both dispute paths and all fee-timelock transitions before
+        // random actions take over.
         let mut actions = dispute_prologue(case);
         actions.extend(generated);
         let run = RunInfo {
@@ -360,10 +474,11 @@ fn fuzz_protocol_lifecycle_invariants() {
             seed,
             history: &actions,
         };
-        run_sequence(&run, &mut coverage);
+        run_sequence(&run, &mut coverage, &mut fee_coverage);
     }
 
     std::println!("Dispute action coverage: {:?}", coverage);
+    std::println!("Fee timelock coverage: {:?}", fee_coverage);
     // The prologue guarantees a void and a finalize; the random actions supply
     // the rejected attempts. This fails only if a change stops the harness from
     // reaching the dispute paths.
@@ -379,10 +494,29 @@ fn fuzz_protocol_lifecycle_invariants() {
             "FUZZ_MODE=fast no longer exercises every dispute path: {:?}",
             coverage
         );
+        assert!(
+            fee_coverage.scheduled > 0
+                && fee_coverage.applied > 0
+                && fee_coverage.cancelled > 0
+                && fee_coverage.rejected_bounds > 0
+                && fee_coverage.rejected_duplicate > 0
+                && fee_coverage.rejected_early_apply > 0
+                && fee_coverage.unauthorized_rejected > 0
+                && fee_coverage.settled_with_pending > 0
+                && (!pinned_seed
+                    || (fee_coverage.rejected_empty_apply > 0
+                        && fee_coverage.rejected_empty_cancel > 0)),
+            "FUZZ_MODE=fast no longer exercises every fee-timelock path: {:?}",
+            fee_coverage
+        );
     }
 }
 
-fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
+fn run_sequence(
+    run: &RunInfo,
+    coverage: &mut DisputeCoverage,
+    fee_coverage: &mut FeeTimelockCoverage,
+) {
     let actions = run.history;
     let env = Env::default();
     let contract_id = env.register(VirtualTokenContract, ());
@@ -401,10 +535,40 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
     let mut total_minted: i128 = 0;
     let mut round_ids: Vec<u64> = Vec::new();
     let mut oracle_nonce: u64 = 0;
+    let mut fee_shadow = FeeTimelockShadow::default();
 
     for (step_idx, act) in actions.iter().enumerate() {
         let fail = |invariant: &str, diff: String| -> ! {
             report_fuzz_failure(run, step_idx, invariant, act, &diff)
+        };
+
+        let verify_fee_shadow = |label: &str, shadow: &FeeTimelockShadow| {
+            let actual_active = client.get_protocol_fee_bps();
+            if actual_active != shadow.active_bps {
+                fail(
+                    label,
+                    format!(
+                        "Active fee bps mismatch: actual={:?}, expected={:?}",
+                        actual_active, shadow.active_bps
+                    ),
+                );
+            }
+            let actual_pending =
+                client.get_pending_config_change(&ConfigChangeKind::ProtocolFeeBps);
+            match (&actual_pending, &shadow.pending) {
+                (None, None) => {}
+                (Some(got), Some(exp))
+                    if got.payload == ConfigChangePayload::ProtocolFeeBps(exp.bps)
+                        && got.scheduled_at_ledger == exp.scheduled_at_ledger
+                        && got.activation_ledger == exp.activation_ledger => {}
+                _ => fail(
+                    label,
+                    format!(
+                        "Pending fee change mismatch: actual={:?}, expected={:?}",
+                        actual_pending, shadow.pending
+                    ),
+                ),
+            }
         };
 
         match act {
@@ -433,7 +597,237 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                 let _ = client.try_place_bet(user, amount, side);
             }
             LifecycleAction::SetFeeBps { bps } => {
-                let _ = client.try_set_protocol_fee_bps(bps);
+                let paused = client.is_paused();
+                let valid_bps = is_valid_fee_bps(*bps);
+                let had_pending = fee_shadow.pending.is_some();
+                let now_seq = env.ledger().sequence();
+                let res = client.try_set_protocol_fee_bps(bps);
+
+                if !valid_bps {
+                    fee_coverage.rejected_bounds += 1;
+                    if res != Err(Ok(ContractError::InvalidProtocolFeeBps)) {
+                        fail(
+                            "Fee Bps Bounds Respected",
+                            format!(
+                                "Out-of-range bps {:?} was not rejected with InvalidProtocolFeeBps: {:?}",
+                                bps, res
+                            ),
+                        );
+                    }
+                    verify_fee_shadow("Fee Bps Bounds Respected", &fee_shadow);
+                } else if paused {
+                    if res.is_ok() {
+                        fail(
+                            "Fee Schedule While Paused Rejected",
+                            "set_protocol_fee_bps succeeded while paused".to_string(),
+                        );
+                    }
+                    verify_fee_shadow("Fee Schedule While Paused Rejected", &fee_shadow);
+                } else if had_pending {
+                    fee_coverage.rejected_duplicate += 1;
+                    if res != Err(Ok(ContractError::RoundAlreadyActive)) {
+                        fail(
+                            "Pending Fee Schedule Rejects Duplicate",
+                            format!(
+                                "Scheduling {:?} while pending {:?} did not reject with RoundAlreadyActive: {:?}",
+                                bps, fee_shadow.pending, res
+                            ),
+                        );
+                    }
+                    verify_fee_shadow("Pending Fee Schedule Rejects Duplicate", &fee_shadow);
+                } else {
+                    if res.is_err() {
+                        fail(
+                            "Fee Schedule Succeeds When Valid And Idle",
+                            format!("Valid set_protocol_fee_bps({:?}) failed: {:?}", bps, res),
+                        );
+                    }
+                    fee_coverage.scheduled += 1;
+                    fee_shadow.pending = Some(PendingFeeShadow {
+                        bps: *bps,
+                        scheduled_at_ledger: now_seq,
+                        activation_ledger: now_seq + CONFIG_TIMELOCK_LEDGERS,
+                    });
+                    verify_fee_shadow("Fee Active Unchanged On Schedule", &fee_shadow);
+                }
+            }
+            LifecycleAction::ApplyFeeBps { early } => {
+                if !*early {
+                    if let Some(ref pending) = fee_shadow.pending {
+                        advance_ledger_to(&env, pending.activation_ledger);
+                    }
+                }
+                let paused = client.is_paused();
+                let now_seq = env.ledger().sequence();
+                let before = totals(&client, &users);
+                let res = client.try_apply_scheduled_changes(&ConfigChangeKind::ProtocolFeeBps);
+                let after = totals(&client, &users);
+
+                match fee_shadow.pending.clone() {
+                    None => {
+                        fee_coverage.rejected_empty_apply += 1;
+                        if res.is_ok() || after != before {
+                            fail(
+                                "Apply With Nothing Pending Is Inert",
+                                format!(
+                                    "apply_scheduled_changes with no pending fee change did not fail cleanly: res={:?}, before={:?}, after={:?}",
+                                    res, before, after
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Apply With Nothing Pending Is Inert", &fee_shadow);
+                    }
+                    Some(_) if paused => {
+                        if res.is_ok() || after != before {
+                            fail(
+                                "Paused Apply Is Inert",
+                                format!(
+                                    "apply_scheduled_changes succeeded or mutated totals while paused: res={:?}",
+                                    res
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Paused Apply Is Inert", &fee_shadow);
+                    }
+                    Some(pending) if now_seq < pending.activation_ledger => {
+                        fee_coverage.rejected_early_apply += 1;
+                        if res != Err(Ok(ContractError::RoundNotEnded)) || after != before {
+                            fail(
+                                "Early Apply Before Timelock Fails",
+                                format!(
+                                    "apply_scheduled_changes at ledger {} before activation {} did not fail with RoundNotEnded: res={:?}",
+                                    now_seq, pending.activation_ledger, res
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Early Apply Before Timelock Fails", &fee_shadow);
+                    }
+                    Some(pending) => {
+                        if res.is_err() || after != before {
+                            fail(
+                                "Timelocked Apply Activates Pending Fee",
+                                format!(
+                                    "apply_scheduled_changes at ledger {} >= {} failed or mutated totals: res={:?}",
+                                    now_seq, pending.activation_ledger, res
+                                ),
+                            );
+                        }
+                        fee_coverage.applied += 1;
+                        fee_shadow.active_bps = pending.bps;
+                        fee_shadow.pending = None;
+                        verify_fee_shadow("Timelocked Apply Activates Pending Fee", &fee_shadow);
+                    }
+                }
+            }
+            LifecycleAction::CancelFeeBps => {
+                let paused = client.is_paused();
+                let now_seq = env.ledger().sequence();
+                let before = totals(&client, &users);
+                let res = client.try_cancel_config_change(&ConfigChangeKind::ProtocolFeeBps);
+                let after = totals(&client, &users);
+
+                match fee_shadow.pending.clone() {
+                    None => {
+                        fee_coverage.rejected_empty_cancel += 1;
+                        if res.is_ok() || after != before {
+                            fail(
+                                "Cancel With Nothing Pending Is Inert",
+                                format!(
+                                    "cancel_config_change with no pending fee change did not fail cleanly: res={:?}",
+                                    res
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Cancel With Nothing Pending Is Inert", &fee_shadow);
+                    }
+                    Some(_) if paused => {
+                        if res.is_ok() || after != before {
+                            fail(
+                                "Paused Cancel Is Inert",
+                                format!(
+                                    "cancel_config_change succeeded or mutated totals while paused: res={:?}",
+                                    res
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Paused Cancel Is Inert", &fee_shadow);
+                    }
+                    Some(pending) if now_seq >= pending.activation_ledger => {
+                        fee_coverage.rejected_late_cancel += 1;
+                        if res != Err(Ok(ContractError::RoundNotCancellable)) || after != before {
+                            fail(
+                                "Late Cancel After Activation Fails",
+                                format!(
+                                    "cancel_config_change at ledger {} >= activation {} did not fail with RoundNotCancellable: res={:?}",
+                                    now_seq, pending.activation_ledger, res
+                                ),
+                            );
+                        }
+                        verify_fee_shadow("Late Cancel After Activation Fails", &fee_shadow);
+                    }
+                    Some(_) => {
+                        if res.is_err() || after != before {
+                            fail(
+                                "Cancel Clears Pending Without Changing Active Fee",
+                                format!(
+                                    "cancel_config_change before activation failed or mutated totals: res={:?}",
+                                    res
+                                ),
+                            );
+                        }
+                        fee_coverage.cancelled += 1;
+                        fee_shadow.pending = None;
+                        verify_fee_shadow(
+                            "Cancel Clears Pending Without Changing Active Fee",
+                            &fee_shadow,
+                        );
+                    }
+                }
+            }
+            LifecycleAction::AdvanceLedger { ledgers } => {
+                let target = env.ledger().sequence().saturating_add(*ledgers);
+                advance_ledger_to(&env, target);
+            }
+            LifecycleAction::UnauthorizedFeeBps { cancel } => {
+                let caller = &users[0];
+                let before = totals(&client, &users);
+                let res = if *cancel {
+                    env.mock_auths(&[MockAuth {
+                        address: caller,
+                        invoke: &MockAuthInvoke {
+                            contract: &contract_id,
+                            fn_name: "cancel_config_change",
+                            args: (ConfigChangeKind::ProtocolFeeBps,).into_val(&env),
+                            sub_invokes: &[],
+                        },
+                    }]);
+                    client.try_cancel_config_change(&ConfigChangeKind::ProtocolFeeBps)
+                } else {
+                    env.mock_auths(&[MockAuth {
+                        address: caller,
+                        invoke: &MockAuthInvoke {
+                            contract: &contract_id,
+                            fn_name: "set_protocol_fee_bps",
+                            args: (Some(250u32),).into_val(&env),
+                            sub_invokes: &[],
+                        },
+                    }]);
+                    client.try_set_protocol_fee_bps(&Some(250u32))
+                };
+                env.mock_all_auths();
+                let after = totals(&client, &users);
+
+                if res.is_ok() || after != before {
+                    fail(
+                        "Unauthorized Fee Timelock Caller Rejected",
+                        format!(
+                            "Non-admin fee timelock call (cancel={}) succeeded or mutated state: res={:?}, before={:?}, after={:?}",
+                            cancel, res, before, after
+                        ),
+                    );
+                }
+                fee_coverage.unauthorized_rejected += 1;
+                verify_fee_shadow("Unauthorized Fee Timelock Caller Rejected", &fee_shadow);
             }
             LifecycleAction::SetWindows {
                 bet_ledgers,
@@ -460,7 +854,8 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                         5_000000u128
                     };
                     oracle_nonce += 1;
-                    let _ = client.try_resolve_round(&OraclePayload {
+                    let before = totals(&client, &users);
+                    let res = client.try_resolve_round(&OraclePayload {
                         price,
                         timestamp: env.ledger().timestamp(),
                         // The oracle payload binds to the round's `start_ledger`.
@@ -471,11 +866,29 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                         confidence: None,
                         attestation: None,
                     });
+                    let after = totals(&client, &users);
                     let staged = env.as_contract(&contract_id, || {
                         read_pending_outcome(&env, active.round_id).is_some()
                     });
                     if staged {
                         coverage.staged += 1;
+                    } else if res.is_ok() && active.mode == RoundMode::UpDown {
+                        let expected_fee =
+                            expected_updown_fee(&active, price, fee_shadow.active_bps);
+                        let actual_fee = (after.treasury - before.treasury)
+                            + (after.insurance - before.insurance);
+                        if actual_fee != expected_fee {
+                            fail(
+                                "Settlement Uses Active Fee Bps Never Pending",
+                                format!(
+                                    "Immediate resolve round {}: actual_fee={} expected_fee={} active_bps={:?} pending={:?}",
+                                    active.round_id, actual_fee, expected_fee, fee_shadow.active_bps, fee_shadow.pending
+                                ),
+                            );
+                        }
+                        if fee_shadow.pending.is_some() {
+                            fee_coverage.settled_with_pending += 1;
+                        }
                     }
                 }
             }
@@ -558,7 +971,8 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                         active.price_start / 2
                     };
                     oracle_nonce += 1;
-                    let _ = client.try_resolve_round(&OraclePayload {
+                    let before = totals(&client, &users);
+                    let res = client.try_resolve_round(&OraclePayload {
                         price,
                         timestamp: env.ledger().timestamp(),
                         round_id: active.start_ledger,
@@ -568,11 +982,29 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                         confidence: None,
                         attestation: None,
                     });
+                    let after = totals(&client, &users);
                     let staged = env.as_contract(&contract_id, || {
                         read_pending_outcome(&env, active.round_id).is_some()
                     });
                     if staged {
                         coverage.staged += 1;
+                    } else if res.is_ok() && active.mode == RoundMode::UpDown {
+                        let expected_fee =
+                            expected_updown_fee(&active, price, fee_shadow.active_bps);
+                        let actual_fee = (after.treasury - before.treasury)
+                            + (after.insurance - before.insurance);
+                        if actual_fee != expected_fee {
+                            fail(
+                                "Settlement Uses Active Fee Bps Never Pending",
+                                format!(
+                                    "Immediate stage-resolve round {}: actual_fee={} expected_fee={} active_bps={:?} pending={:?}",
+                                    active.round_id, actual_fee, expected_fee, fee_shadow.active_bps, fee_shadow.pending
+                                ),
+                            );
+                        }
+                        if fee_shadow.pending.is_some() {
+                            fee_coverage.settled_with_pending += 1;
+                        }
                     }
                 }
             }
@@ -704,9 +1136,28 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                     };
                     coverage.finalized += 1;
                     let pot = pot_of(outcome);
-                    let credited = (after.pending - before.pending)
-                        + (after.treasury - before.treasury)
-                        + (after.insurance - before.insurance);
+                    let actual_fee =
+                        (after.treasury - before.treasury) + (after.insurance - before.insurance);
+                    let credited = (after.pending - before.pending) + actual_fee;
+                    if outcome.round.mode == RoundMode::UpDown {
+                        let expected_fee = expected_updown_fee(
+                            &outcome.round,
+                            outcome.final_price,
+                            fee_shadow.active_bps,
+                        );
+                        if actual_fee != expected_fee {
+                            fail(
+                                "Settlement Uses Active Fee Bps Never Pending",
+                                format!(
+                                    "Finalize round {}: actual_fee={} expected_fee={} active_bps={:?} pending={:?}",
+                                    round_id, actual_fee, expected_fee, fee_shadow.active_bps, fee_shadow.pending
+                                ),
+                            );
+                        }
+                        if fee_shadow.pending.is_some() {
+                            fee_coverage.settled_with_pending += 1;
+                        }
+                    }
                     // Each winner's share is floored independently, so up to one
                     // stroop per participant may stay unallocated.
                     if credited > pot
@@ -736,6 +1187,9 @@ fn run_sequence(run: &RunInfo, coverage: &mut DisputeCoverage) {
                 }
             }
         }
+
+        // ── INVARIANT (a): Active Fee Bps Only Changes Via Apply ─────────────
+        verify_fee_shadow("Fee Active Unchanged Except Via Apply", &fee_shadow);
 
         // ── INVARIANT 1: Asset & Value Conservation ───────────────────────────
         let now = totals(&client, &users);
