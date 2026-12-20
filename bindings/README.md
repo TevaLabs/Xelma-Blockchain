@@ -162,6 +162,20 @@ if (simulated) {
 }
 ```
 
+## `roundPhaseLabel`
+
+Maps a `RoundPhase` (e.g. the result of `get_round_phase`) to a stable display
+string so wallets show the same copy: `Betting`, `Running`, `Resolvable`.
+`ROUND_PHASE_LABELS` exposes the full map. Pure and offline; throws
+`XelmaError` for an unknown value.
+
+```ts
+import { roundPhaseLabel } from "@xelma/bindings/helpers"
+
+const tx = await client.get_round_phase()
+console.log(roundPhaseLabel(tx.result.unwrap())) // "Betting"
+```
+
 ## Error reference
 
 | Exception                  | Contract code | Meaning                          |

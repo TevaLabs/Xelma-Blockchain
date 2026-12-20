@@ -56,6 +56,15 @@ Down. So `pool_up = 100`, `pool_down = 100`, pot `200`, at 10%:
 - `FeeOnWinnings` → fee `= 100 × 10% = 10`, all from the losing pool.
   Distributable `190`, split 60/40 → Alice `114`, Bob `76`, Charlie `0`.
 
+Treasury accrual for this example (with a 50% insurance split, 10 / 5 in the
+treasury) is asserted exactly by
+`test_updown_moved_price_control_emits_fee_events` in
+[`contracts/src/tests/resolution/updown.rs`](../contracts/src/tests/resolution/updown.rs);
+the default-split deltas (20 / 10) are asserted in
+`fee_on_pot_updown_conservation_exact_amounts` and
+`fee_on_winnings_updown_conservation` in
+[`contracts/src/tests/fee_model.rs`](../contracts/src/tests/fee_model.rs).
+
 The two only differ when the pools are **unequal**. When they are equal, both
 models charge the same fee — the tax base is the same number either way.
 

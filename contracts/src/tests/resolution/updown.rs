@@ -531,11 +531,30 @@ fn test_updown_unchanged_price_refund_emits_no_fee_event() {
 /// Control for the test above: the same round with a moved price does emit
 /// both fee events, so an empty scan really means "no fee", not a broken
 /// filter or an unconfigured fee.
+///
+/// The treasury delta is asserted exactly (not just `> 0`) so a fee leak or
+/// mis-sized fee under either incidence model fails here, not only in the
+/// winner balances. Numbers follow `docs/FEE_MODEL.md` (equal pools, 10% fee,
+/// 50% insurance split): pot = 200, Up wins, Alice is the sole winner.
+///
+/// | Model           | Fee | Treasury | Insurance | Alice payout |
+/// |-----------------|-----|----------|-----------|--------------|
+/// | `FeeOnPot`      | 20  | 10       | 10        | 180          |
+/// | `FeeOnWinnings` | 10  | 5        | 5         | 190          |
 #[test]
 fn test_updown_moved_price_control_emits_fee_events() {
     use crate::types::FeeModel;
 
-    for model in [FeeModel::FeeOnPot, FeeModel::FeeOnWinnings] {
+    const UNIT: i128 = 1_0000000;
+    const POT: i128 = 200 * UNIT;
+
+    // (model, expected treasury delta, expected insurance delta, expected Alice payout)
+    let cases = [
+        (FeeModel::FeeOnPot, 10 * UNIT, 10 * UNIT, 180 * UNIT),
+        (FeeModel::FeeOnWinnings, 5 * UNIT, 5 * UNIT, 190 * UNIT),
+    ];
+
+    for (model, want_treasury, want_insurance, want_alice) in cases {
         let s = run_fee_scenario(model, 1_6000000);
 
         assert!(
@@ -548,17 +567,22 @@ fn test_updown_moved_price_control_emits_fee_events() {
             "{model:?}: expected an insurance fee event, got {:?}",
             s.fee_events
         );
-        assert!(
-            s.treasury > 0,
-            "{model:?}: treasury accrues on a price move"
-        );
-        assert!(
-            s.insurance_fund > 0,
-            "{model:?}: insurance accrues on a price move"
-        );
+
+        // Treasury and insurance start at 0 in this scenario, so the balance
+        // equals the delta.
+        assert_eq!(s.treasury, want_treasury, "{model:?}: treasury fee delta");
+        assert_eq!(s.insurance_fund, want_insurance, "{model:?}: insurance fee delta");
+
         // Down bettors lost; only the Up bettor is owed anything.
         assert_eq!(s.pending[1], 0);
         assert_eq!(s.pending[2], 0);
-        assert!(s.pending[0] > 100_0000000);
+        assert_eq!(s.pending[0], want_alice, "{model:?}: winner payout");
+
+        // Conservation: payouts + treasury + insurance == pot.
+        assert_eq!(
+            s.pending.iter().sum::<i128>() + s.treasury + s.insurance_fund,
+            POT,
+            "{model:?}: value conserved"
+        );
     }
 }

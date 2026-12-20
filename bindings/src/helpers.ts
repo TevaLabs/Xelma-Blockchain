@@ -7,6 +7,7 @@ import type { i128 } from "@stellar/stellar-sdk/contract";
 
 // Re-export BetSide from the generated client for convenience
 import type { BetSide } from "./index.js";
+import { RoundPhase } from "./index.js";
 
 // ─── Typed Exceptions ──────────────────────────────────────────
 
@@ -314,4 +315,35 @@ export function decodeAccessPolicy(
   }
   const canBet = state !== "Denylisted" && (!allowlistMode || state === "Allowlisted");
   return { allowlistMode, state, canBet };
+}
+
+// ─── Round Phase Display (#1002) ───────────────────────────────
+
+/**
+ * Stable display strings for each on-chain `RoundPhase`
+ * (`#[repr(u32)]`: Betting=1, Running=2, Resolvable=3).
+ *
+ * Typed as `Record<RoundPhase, string>` so adding a variant to the generated
+ * enum is a compile error until it is given a label here.
+ */
+export const ROUND_PHASE_LABELS: Readonly<Record<RoundPhase, string>> = Object.freeze({
+  [RoundPhase.Betting]: "Betting",
+  [RoundPhase.Running]: "Running",
+  [RoundPhase.Resolvable]: "Resolvable",
+});
+
+/**
+ * Returns the display string for a `RoundPhase`, e.g. the value of
+ * `get_round_phase`. Pure and offline; throws `XelmaError` for unknown values.
+ *
+ * @example
+ * const tx = await client.get_round_phase();
+ * const label = roundPhaseLabel(tx.result.unwrap()); // "Betting"
+ */
+export function roundPhaseLabel(phase: RoundPhase | number): string {
+  const label = (ROUND_PHASE_LABELS as Readonly<Record<number, string>>)[phase];
+  if (label === undefined) {
+    throw new XelmaError(`Unknown RoundPhase: ${JSON.stringify(phase)}`);
+  }
+  return label;
 }
