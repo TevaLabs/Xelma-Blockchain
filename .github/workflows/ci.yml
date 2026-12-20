@@ -102,6 +102,21 @@ jobs:
       - name: Run cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  rust-audit:
+    name: Rust Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
+
   contract-build:
     name: Contract Build
     runs-on: ubuntu-latest
