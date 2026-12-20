@@ -2,13 +2,19 @@
 # See CONTRIBUTING.md for local reproduction steps.
 
 [advisories]
-# Transitive proc-macro deps pulled in by soroban-sdk / ark-* crates.
-# We cannot replace them directly; upstream Soroban SDK controls the lockfile.
+# Transitive deps pulled in by soroban-sdk / soroban-env-host / ark-* crates.
+# We cannot replace or major-bump them directly; upstream Soroban SDK controls the lockfile.
 ignore = [
     # RUSTSEC-2024-0388: derivative unmaintained (ark-ec, ark-ff via soroban-env-host)
     "RUSTSEC-2024-0388",
     # RUSTSEC-2024-0436: paste unmaintained (ark-ff via soroban-env-host)
     "RUSTSEC-2024-0436",
+    # RUSTSEC-2026-0387: crypto-bigint 0.5.5 timing variability (elliptic-curve/k256/p256 via soroban-env-host; fix requires >=0.7.6 upstream)
+    "RUSTSEC-2026-0387",
+    # RUSTSEC-2026-0543: chrono 0.4.44 unmaintained (serde_with via soroban-ledger-snapshot / stellar-xdr)
+    "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0620: curve25519-dalek 4.1.3 AVX-512 backend bug (ed25519-dalek via soroban-env-host; fix requires >=5.1.0 upstream)
+    "RUSTSEC-2026-0620",
 ]
 
 [yanked]

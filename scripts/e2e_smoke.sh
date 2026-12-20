@@ -32,6 +32,17 @@
 #                         paying container-startup cost.
 #   KEEP_NETWORK          If "1", leave the local network container running
 #                         after the script exits (implies no `container stop`).
+#   DISPUTE_LEDGERS       Dispute window length in ledgers (default: "0").
+#                         When > 0, configures `set_dispute_ledgers`, asserts
+#                         `resolve_round` stages `(round, pending)`, verifies
+#                         early `finalize_round` fails on-chain with
+#                         `ClaimLocked` (#92), waits for the dispute window to
+#                         elapse, calls `finalize_round`, and claims winnings.
+#   E2E_DISPUTE_VOID      If "1" (requires DISPUTE_LEDGERS > 0), exercises the
+#                         void-during-window variant: after confirming early
+#                         `finalize_round` returns `ClaimLocked`, calls
+#                         `void_round` before the deadline, asserts `(round,
+#                         voided)` and exact stake refund via `claim_winnings`.
 #
 # Prerequisites: stellar CLI (>=22, with `stellar container` support), Docker
 # (running), jq.
@@ -44,6 +55,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WASM_PATH="${WASM_PATH:-"$REPO_ROOT/target/wasm32v1-none/release/xelma_contract.wasm"}"
 SKIP_NETWORK_START="${SKIP_NETWORK_START:-0}"
 KEEP_NETWORK="${KEEP_NETWORK:-0}"
+DISPUTE_LEDGERS="${DISPUTE_LEDGERS:-0}"
+E2E_DISPUTE_VOID="${E2E_DISPUTE_VOID:-0}"
 NETWORK="local"
 
 RUN_ID="$$"
@@ -110,6 +123,14 @@ read_only() {
 step "Preflight"
 command -v stellar >/dev/null 2>&1 || { echo "stellar CLI not found in PATH"; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq not found in PATH"; exit 1; }
+if ! [[ "$DISPUTE_LEDGERS" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: DISPUTE_LEDGERS must be a non-negative integer (got '$DISPUTE_LEDGERS')"
+  exit 1
+fi
+if [[ "$E2E_DISPUTE_VOID" == "1" && "$DISPUTE_LEDGERS" -le 0 ]]; then
+  echo "ERROR: E2E_DISPUTE_VOID=1 requires DISPUTE_LEDGERS > 0"
+  exit 1
+fi
 
 if [[ ! -f "$WASM_PATH" ]]; then
   echo "WASM not found at $WASM_PATH — building with 'stellar contract build'..."
@@ -203,6 +224,17 @@ echo "Contract ID: $CONTRACT_ID"
 step "initialize"
 invoke "$ADMIN_ID" initialize --admin "$ADMIN_ADDR" --oracle "$ORACLE_ADDR"
 
+if [[ "$DISPUTE_LEDGERS" -gt 0 ]]; then
+  step "set_dispute_ledgers (ledgers=$DISPUTE_LEDGERS)"
+  invoke "$ADMIN_ID" set_dispute_ledgers --ledgers "$DISPUTE_LEDGERS"
+  CONFIGURED_DISPUTE_LEDGERS="$(read_only "$ADMIN_ID" get_dispute_ledgers | tr -d '"')"
+  echo "configured dispute_ledgers: $CONFIGURED_DISPUTE_LEDGERS"
+  if [[ "$CONFIGURED_DISPUTE_LEDGERS" != "$DISPUTE_LEDGERS" ]]; then
+    echo "ERROR: expected get_dispute_ledgers=$DISPUTE_LEDGERS, got $CONFIGURED_DISPUTE_LEDGERS"
+    exit 1
+  fi
+fi
+
 step "mint_initial"
 MINT_OUT="$(invoke "$USER_ID" mint_initial --user "$USER_ADDR")"
 echo "$MINT_OUT" | grep -q '"symbol":"mint"' || { echo "ERROR: expected mint event not found"; exit 1; }
@@ -218,13 +250,14 @@ invoke "$ADMIN_ID" create_round --start_price "$START_PRICE" --mode 0
 
 ROUND_JSON="$(read_only "$ADMIN_ID" get_active_round)"
 echo "active round: $ROUND_JSON"
+ROUND_ID="$(echo "$ROUND_JSON" | jq -r '.round_id')"
 ROUND_START_LEDGER="$(echo "$ROUND_JSON" | jq -r '.start_ledger')"
 ROUND_END_LEDGER="$(echo "$ROUND_JSON" | jq -r '.end_ledger')"
-if [[ -z "$ROUND_START_LEDGER" || "$ROUND_START_LEDGER" == "null" ]]; then
+if [[ -z "$ROUND_START_LEDGER" || "$ROUND_START_LEDGER" == "null" || -z "$ROUND_ID" || "$ROUND_ID" == "null" ]]; then
   echo "ERROR: no active round found after create_round"
   exit 1
 fi
-echo "round start_ledger=$ROUND_START_LEDGER end_ledger=$ROUND_END_LEDGER"
+echo "round round_id=$ROUND_ID start_ledger=$ROUND_START_LEDGER end_ledger=$ROUND_END_LEDGER"
 
 step "place_bet"
 BET_OUT="$(invoke "$USER_ID" place_bet --user "$USER_ADDR" --amount "$BET_AMOUNT" --side Up)"
@@ -257,26 +290,108 @@ PAYLOAD=$(jq -nc \
   --argjson round_id "$ROUND_START_LEDGER" \
   --arg network_id "$NETWORK_ID_HEX" \
   --arg contract_addr "$CONTRACT_ID" \
-  '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: 1, network_id: $network_id, contract_addr: $contract_addr, confidence: null}')
+  '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: 1, network_id: $network_id, contract_addr: $contract_addr, confidence: null, attestation: null}')
 echo "oracle payload: $PAYLOAD"
 
 RESOLVE_OUT="$(invoke "$ORACLE_ID" resolve_round --payload "$PAYLOAD")"
-echo "$RESOLVE_OUT" | grep -q '"round"},{"symbol":"summary"' || {
-  echo "ERROR: expected canonical (round, summary) event not found in resolve_round output"
-  exit 1
-}
-echo "$RESOLVE_OUT" | grep -q '"round"},{"symbol":"resolved"' || {
-  echo "ERROR: expected (round, resolved) event not found in resolve_round output"
-  exit 1
-}
+echo "$RESOLVE_OUT"
+
+if [[ "$DISPUTE_LEDGERS" -gt 0 ]]; then
+  echo "$RESOLVE_OUT" | grep -q '"round"},{"symbol":"pending"' || {
+    echo "ERROR: expected (round, pending) event not found in staged resolve_round output"
+    exit 1
+  }
+  RESOLVED_LEDGER="$(stellar ledger latest --network "$NETWORK" | sed -n 's/^Sequence: //p')"
+  DISPUTE_DEADLINE_LEDGER=$((RESOLVED_LEDGER + DISPUTE_LEDGERS))
+  echo "staged pending outcome at ledger=$RESOLVED_LEDGER (target finalize ledger >= $DISPUTE_DEADLINE_LEDGER)"
+
+  PENDING_WHILE_LOCKED="$(read_only "$USER_ID" get_pending_winnings --user "$USER_ADDR" | tr -d '"')"
+  echo "pending winnings while dispute window open: $PENDING_WHILE_LOCKED"
+  if [[ "$PENDING_WHILE_LOCKED" != "0" ]]; then
+    echo "ERROR: expected 0 pending winnings while dispute window is open, got $PENDING_WHILE_LOCKED"
+    exit 1
+  fi
+
+  step "finalize_round before dispute window closes (expect ClaimLocked #92)"
+  set +e
+  EARLY_FINALIZE_OUT="$(invoke "$USER_ID" finalize_round --round_id "$ROUND_ID")"
+  EARLY_FINALIZE_RC=$?
+  set -e
+  echo "$EARLY_FINALIZE_OUT"
+  if [[ "$EARLY_FINALIZE_RC" -eq 0 ]]; then
+    echo "ERROR: finalize_round unexpectedly succeeded before dispute window elapsed"
+    exit 1
+  fi
+  if ! echo "$EARLY_FINALIZE_OUT" | grep -Eq 'Error\(Contract, #92\)|ClaimLocked'; then
+    echo "ERROR: expected ClaimLocked (Error(Contract, #92)) from early finalize_round"
+    exit 1
+  fi
+  echo "Confirmed: early finalize_round returned ClaimLocked (#92) on-chain."
+
+  if [[ "$E2E_DISPUTE_VOID" == "1" ]]; then
+    step "void_round (within dispute window)"
+    VOID_OUT="$(invoke "$USER_ID" void_round --round_id "$ROUND_ID")"
+    echo "$VOID_OUT"
+    echo "$VOID_OUT" | grep -q '"round"},{"symbol":"voided"' || {
+      echo "ERROR: expected (round, voided) event not found in void_round output"
+      exit 1
+    }
+  else
+    step "Waiting for dispute window to close (ledger >= $DISPUTE_DEADLINE_LEDGER)"
+    for _ in $(seq 1 120); do
+      CURRENT_LEDGER="$(stellar ledger latest --network "$NETWORK" | sed -n 's/^Sequence: //p')"
+      echo "  current ledger: $CURRENT_LEDGER"
+      if [[ -n "$CURRENT_LEDGER" && "$CURRENT_LEDGER" -ge "$DISPUTE_DEADLINE_LEDGER" ]]; then
+        break
+      fi
+      sleep 2
+    done
+    if [[ -z "${CURRENT_LEDGER:-}" || "$CURRENT_LEDGER" -lt "$DISPUTE_DEADLINE_LEDGER" ]]; then
+      echo "ERROR: timed out waiting for ledger to reach dispute deadline $DISPUTE_DEADLINE_LEDGER"
+      exit 1
+    fi
+
+    step "finalize_round (after dispute window)"
+    FINALIZE_OUT="$(invoke "$USER_ID" finalize_round --round_id "$ROUND_ID")"
+    echo "$FINALIZE_OUT"
+    echo "$FINALIZE_OUT" | grep -q '"round"},{"symbol":"summary"' || {
+      echo "ERROR: expected canonical (round, summary) event not found in finalize_round output"
+      exit 1
+    }
+    echo "$FINALIZE_OUT" | grep -q '"round"},{"symbol":"resolved"' || {
+      echo "ERROR: expected (round, resolved) event not found in finalize_round output"
+      exit 1
+    }
+    echo "$FINALIZE_OUT" | grep -q '"round"},{"symbol":"finalized"' || {
+      echo "ERROR: expected (round, finalized) event not found in finalize_round output"
+      exit 1
+    }
+  fi
+else
+  echo "$RESOLVE_OUT" | grep -q '"round"},{"symbol":"summary"' || {
+    echo "ERROR: expected canonical (round, summary) event not found in resolve_round output"
+    exit 1
+  }
+  echo "$RESOLVE_OUT" | grep -q '"round"},{"symbol":"resolved"' || {
+    echo "ERROR: expected (round, resolved) event not found in resolve_round output"
+    exit 1
+  }
+fi
 
 # ── 6. Claim and assert balances ─────────────────────────────────────────
 step "claim_winnings"
 PENDING="$(read_only "$USER_ID" get_pending_winnings --user "$USER_ADDR" | tr -d '"')"
 echo "pending winnings: $PENDING"
-if [[ "$PENDING" -le 0 ]]; then
-  echo "ERROR: expected positive pending winnings for the winning Up bet"
-  exit 1
+if [[ "$E2E_DISPUTE_VOID" == "1" ]]; then
+  if [[ "$PENDING" != "$BET_AMOUNT" ]]; then
+    echo "ERROR: expected exact stake refund ($BET_AMOUNT) after void_round, got $PENDING"
+    exit 1
+  fi
+else
+  if [[ "$PENDING" -le 0 ]]; then
+    echo "ERROR: expected positive pending winnings for the winning Up bet"
+    exit 1
+  fi
 fi
 
 CLAIM_OUT="$(invoke "$USER_ID" claim_winnings --user "$USER_ADDR")"
@@ -287,11 +402,24 @@ echo "$CLAIM_OUT" | grep -q '"claim"},{"symbol":"winnings"' || {
 
 FINAL_BALANCE="$(read_only "$USER_ID" balance --user "$USER_ADDR" | tr -d '"')"
 echo "final balance: $FINAL_BALANCE"
-if [[ "$FINAL_BALANCE" -lt "$BALANCE_AFTER_MINT" ]]; then
-  echo "ERROR: final balance ($FINAL_BALANCE) is lower than post-mint balance ($BALANCE_AFTER_MINT) after a winning claim"
-  exit 1
+if [[ "$E2E_DISPUTE_VOID" == "1" ]]; then
+  if [[ "$FINAL_BALANCE" != "$BALANCE_AFTER_MINT" ]]; then
+    echo "ERROR: expected final balance ($FINAL_BALANCE) to match post-mint balance ($BALANCE_AFTER_MINT) after void refund"
+    exit 1
+  fi
+else
+  if [[ "$FINAL_BALANCE" -lt "$BALANCE_AFTER_MINT" ]]; then
+    echo "ERROR: final balance ($FINAL_BALANCE) is lower than post-mint balance ($BALANCE_AFTER_MINT) after a winning claim"
+    exit 1
+  fi
 fi
 
 step "SUCCESS"
-echo "Full lifecycle (initialize -> mint -> create_round -> place_bet -> resolve_round -> claim_winnings)"
+if [[ "$DISPUTE_LEDGERS" -gt 0 && "$E2E_DISPUTE_VOID" == "1" ]]; then
+  echo "Staged dispute void lifecycle (initialize -> set_dispute_ledgers -> mint -> create_round -> place_bet -> resolve_round -> early finalize_round ClaimLocked -> void_round -> claim_winnings)"
+elif [[ "$DISPUTE_LEDGERS" -gt 0 ]]; then
+  echo "Staged dispute finalize lifecycle (initialize -> set_dispute_ledgers -> mint -> create_round -> place_bet -> resolve_round -> early finalize_round ClaimLocked -> wait -> finalize_round -> claim_winnings)"
+else
+  echo "Full lifecycle (initialize -> mint -> create_round -> place_bet -> resolve_round -> claim_winnings)"
+fi
 echo "completed against a real local Soroban RPC. Contract ID: $CONTRACT_ID"

@@ -5,6 +5,15 @@ on:
     branches: [main, develop]
   pull_request:
     branches: ["**"]
+  workflow_dispatch:
+    inputs:
+      run_dispute_smoke:
+        description: "Run staged dispute E2E smoke tests (finalize and void variants)"
+        type: boolean
+        default: true
+  schedule:
+    # 04:00 UTC daily — runs nightly staged-dispute E2E smoke tests
+    - cron: "0 4 * * *"
 
 env:
   CARGO_TERM_COLOR: always
@@ -101,6 +110,21 @@ jobs:
 
       - name: Run cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-audit:
+    name: Rust Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@${{ env.CARGO_AUDIT_VERSION }}
+
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
 
   contract-build:
     name: Contract Build
@@ -383,6 +407,43 @@ jobs:
       - name: Run full round-lifecycle smoke test against a local Soroban RPC
         env:
           WASM_PATH: ${{ github.workspace }}/target/wasm32v1-none/release/xelma_contract.wasm
+        run: ./scripts/e2e_smoke.sh
+
+  e2e-smoke-dispute:
+    name: E2E Smoke — Staged Dispute (local Soroban RPC)
+    runs-on: ubuntu-latest
+    needs: contract-build
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_dispute_smoke)
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | sh
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          stellar --version
+
+      - name: Download WASM artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: contract-wasm
+          path: target/wasm32v1-none/release/
+
+      # Issue #961: exercises PendingOutcome TTL, auth, and event emission under
+      # real Soroban RPC host metering for both finalize_round (with early
+      # ClaimLocked assertion) and void_round variants.
+      - name: Run staged dispute finalize smoke test against local Soroban RPC
+        env:
+          WASM_PATH: ${{ github.workspace }}/target/wasm32v1-none/release/xelma_contract.wasm
+          DISPUTE_LEDGERS: "4"
+        run: ./scripts/e2e_smoke.sh
+
+      - name: Run staged dispute void smoke test against local Soroban RPC
+        env:
+          WASM_PATH: ${{ github.workspace }}/target/wasm32v1-none/release/xelma_contract.wasm
+          DISPUTE_LEDGERS: "6"
+          E2E_DISPUTE_VOID: "1"
         run: ./scripts/e2e_smoke.sh
 
   error-code-parity:

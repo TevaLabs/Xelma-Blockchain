@@ -1680,7 +1680,7 @@ pub fn finalize_round(env: Env, round_id: u64) -> Result<(), ContractError> {
 
     let pending = read_pending_outcome(&env, round_id).ok_or(ContractError::NoActiveRound)?;
     if env.ledger().sequence() < pending.deadline_ledger {
-        return Err(ContractError::RoundNotEnded);
+        return Err(ContractError::ClaimLocked);
     }
 
     let (fee_amount, participant_count) = _complete_settlement(

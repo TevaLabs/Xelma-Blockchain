@@ -137,24 +137,28 @@ Then review the diff, run the full suite, and commit the updated snapshots along
 your logic change. See [`contracts/test_snapshots/README.md`](./contracts/test_snapshots/README.md)
 for a step-by-step guide.
 
-## Security Checks (local)
+## Security Checks (CI & local)
 
-The CI `security-audit` job runs two checks that maintainers and contributors can reproduce locally.
+The CI `rust-audit` job (in `.github/workflows/ci.yml`) installs `cargo-audit` pinned to
+`CARGO_AUDIT_VERSION` and runs `cargo audit --deny warnings` using `.cargo/audit.toml`,
+failing PR CI on any new unignored advisories or warnings. Contributors can reproduce
+both the dependency audit and stricter security clippy checks locally.
 
-### 1. Dependency vulnerability scan
+### 1. Dependency vulnerability scan (CI `rust-audit` job)
 
 ```bash
-# Install once
 # Install once (pin matches CI CARGO_AUDIT_VERSION in .github/workflows/ci.yml)
 cargo install cargo-audit --version 0.22.2 --locked
 
-# Run from the repo root
+# Run from the repo root (automatically reads .cargo/audit.toml)
 cargo audit --deny warnings
 ```
 
-Findings map to RustSec advisories. A non-zero exit means at least one advisory-level issue
-was found. Review the output and update or replace the affected crate, or add an `audit.toml`
-ignore entry with a justification comment if the advisory does not apply to this project.
+Findings map to RustSec advisories. A non-zero exit means at least one advisory or warning
+was found (and will fail the CI `rust-audit` job). Review the output and update or replace
+the affected crate, or add an intentional ignore entry with a justification comment in
+`.cargo/audit.toml` if the advisory is an unfixable transitive dependency or does not apply
+to this project.
 
 ### 2. Security-oriented clippy lints
 
@@ -236,6 +240,16 @@ environment variables:
 - `SKIP_NETWORK_START=1` — reuse an already-running `local` network container
   instead of starting/stopping one (handy when iterating).
 - `KEEP_NETWORK=1` — leave the container running after the script exits.
+- `DISPUTE_LEDGERS=<N>` — enable staged dispute settlement (default `0`). When
+  `> 0`, configures `set_dispute_ledgers`, asserts `resolve_round` emits
+  `(round, pending)`, verifies early `finalize_round` fails on-chain with
+  `ClaimLocked` (`#92`), waits for the window to elapse, calls `finalize_round`,
+  and claims winnings.
+- `E2E_DISPUTE_VOID=1` — requires `DISPUTE_LEDGERS > 0`; after verifying early
+  `finalize_round` returns `ClaimLocked`, calls `void_round` within the window
+  and asserts `(round, voided)` plus exact stake refund via `claim_winnings`.
+  Both staged dispute variants also run in the optional/nightly
+  `e2e-smoke-dispute` CI job (`.github/workflows/ci.yml`).
 
 ## Canonical Contract Crate
 

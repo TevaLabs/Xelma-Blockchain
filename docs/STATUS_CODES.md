@@ -131,9 +131,19 @@ stateDiagram-v2
     Running          --> Cancelled       : cancel_round()
     AwaitingResolve  --> Cancelled       : cancel_round()
 
-    AwaitingResolve  --> Resolved        : resolve_round() [participants ≥ min_participants]
+    AwaitingResolve  --> Resolved        : resolve_round() [dispute_ledgers = 0, participants ≥ min]
     AwaitingResolve  --> FallbackRefund  : resolve_round() [participants < min_participants]
+    AwaitingResolve  --> Resolved        : resolve_round() → finalize_round() [dispute_ledgers > 0]
+    AwaitingResolve  --> Voided          : resolve_round() → void_round() [before deadline]
 ```
+
+> **Dispute-staged rounds (`dispute_ledgers > 0`)**: Between `resolve_round()`
+> and `finalize_round()` / `void_round()`, `ActiveRound` is cleared and the
+> result lives in `PendingOutcome(round_id)` (not yet archived), so
+> `get_round_status(round_id)` returns `Unknown` (`0`) until finalized
+> (`Resolved`, `4`) or voided (`Voided`, `7`). See
+> [Dispute-Staged Claim Lock](#dispute-staged-claim-lock-issue-978) for wallet
+> and operator handling.
 
 ### Lookup Priority in `get_round_status()`
 
@@ -219,6 +229,49 @@ combination escalates to `MULTIPLE_ISSUES`.
 
 ---
 
+## Dispute-Staged Claim Lock (Issue #978)
+
+When dispute windows are enabled (`get_dispute_ledgers() > 0`), `resolve_round()`
+does **not** immediately credit `PendingWinnings` or archive the round. Instead,
+it clears `ActiveRound`, stores `PendingOutcome(round_id)` with
+`deadline_ledger = resolved_at_ledger + dispute_ledgers`, and emits
+[`("round", "pending")`](EVENT_SCHEMA.md#round-pending).
+
+Because the protocol itself is operating normally during this window,
+`get_protocol_health()` remains **OK** (`NO_ACTIVE_ROUND` or `HEALTHY` if a
+newer round is already active) even though the staged round's payouts cannot be
+finalized or claimed yet. Calling `finalize_round(round_id)` before
+`ledger >= deadline_ledger` reverts on-chain with
+**`ContractError::ClaimLocked` (`92` / `0x5c`)**.
+
+### Status Surface & Query Helper Mapping
+
+Wallets and indexers should combine the status endpoints with the dispute events
+in [`docs/EVENT_SCHEMA.md`](EVENT_SCHEMA.md) rather than interpreting a locked
+claim as a protocol pause:
+
+| Surface / Call | Staged (`ledger < deadline_ledger`) | Ready to Finalize (`ledger ≥ deadline_ledger`) | Terminal (`Resolved` / `Voided`) |
+|---|---|---|---|
+| `get_protocol_health()` | `4` `NO_ACTIVE_ROUND` (OK) or `0` `HEALTHY` (OK) | `4` `NO_ACTIVE_ROUND` (OK) or `0` `HEALTHY` (OK) | `4` `NO_ACTIVE_ROUND` (OK) or `0` `HEALTHY` (OK) |
+| `get_protocol_status()` | `ClaimsOnly` (if idle) or `Active` (if new round started) | `ClaimsOnly` or `Active` | `ClaimsOnly` or `Active` |
+| `get_dispute_ledgers()` | `> 0` (configured dispute window length) | `> 0` | `> 0` |
+| `get_round_status(round_id)` | `0` `Unknown` (staged in `PendingOutcome`, not archived yet) | `0` `Unknown` (until `finalize_round` archives it) | `4` `Resolved` or `7` `Voided` |
+| `get_pending_winnings(user)` | `0` for this round (prior finalized rounds remain claimable) | `0` for this round until finalized | Winner payout (`Resolved`) or exact stake refund (`Voided`) |
+| `finalize_round(round_id)` | Reverts with `ClaimLocked` (`92` / `0x5c`) | Succeeds (permissionless); emits [`("round", "finalized")`](EVENT_SCHEMA.md#round-finalized), `("round", "summary")`, `("round", "resolved")` | Reverts with `NoActiveRound` (`7`) |
+| `void_round(round_id)` | Succeeds (permissionless); refunds exact stakes and emits [`("round", "voided")`](EVENT_SCHEMA.md#round-voided) | Reverts with `RoundNotCancellable` (`27`) | Reverts with `RoundNotCancellable` (`27`) |
+| `claim_winnings(user)` | Claims any prior-round winnings; staged round is not yet credited | Same until `finalize_round` runs | Credits payout or void refund to user balance |
+
+### Operator & User-Facing Messaging
+
+| Audience | Trigger / State | Recommended Message / Action |
+|---|---|---|
+| **Wallet / End User** | [`("round", "pending")`](EVENT_SCHEMA.md#round-pending) observed, or `finalize_round` returns `ClaimLocked` (`92`) | *"Round outcome is in its dispute window. Winnings unlock for finalization and claiming at ledger `<deadline_ledger>`."* Disable the finalize button until `current_ledger >= deadline_ledger`. |
+| **Wallet / End User** | `current_ledger >= deadline_ledger` and no [`("round", "finalized")`](EVENT_SCHEMA.md#round-finalized) / [`("round", "voided")`](EVENT_SCHEMA.md#round-voided) event yet | *"Dispute window closed — finalize this round to unlock winnings."* Prompt a permissionless `finalize_round(round_id)` transaction, then enable `claim_winnings`. |
+| **Wallet / End User** | [`("round", "voided")`](EVENT_SCHEMA.md#round-voided) observed (`RoundStatus::Voided`) | *"This round was voided during its dispute window. Your full stake is ready to claim."* |
+| **Operator / Monitoring** | `ClaimLocked` (`92`) errors or `get_pending_winnings() == 0` while `get_protocol_health()` is `OK` | Expected during an active dispute window — do **not** treat as `PAUSED` or a settlement outage. Track `deadline_ledger` from [`("round", "pending")`](EVENT_SCHEMA.md#round-pending) and alert only if [`("round", "finalized")`](EVENT_SCHEMA.md#round-finalized) (or [`("round", "voided")`](EVENT_SCHEMA.md#round-voided)) has not landed after `deadline_ledger`. |
+
+---
+
 ## `RuntimeMode` Entrypoint Policy Matrix
 
 The contract defines three operational runtime modes (`Normal`, `ClaimsOnly`, `FullyPaused`), enforced centrally via `_policy_gate`:
@@ -264,10 +317,14 @@ switch (roundStatus) {
   case RoundStatus.Resolved:
   case RoundStatus.Cancelled:
   case RoundStatus.FallbackRefund:
+  case RoundStatus.Voided:
     showResultsAndClaimWidget();
     break;
   case RoundStatus.Unknown:
-    showRoundNotFound();
+    // Note: rounds in an open dispute window (after `("round", "pending")`
+    // and before `("round", "finalized")` / `("round", "voided")`) also return
+    // `Unknown` until archived; check indexed dispute events before showing 404.
+    showRoundNotFoundOrDisputePending();
     break;
 }
 ```
@@ -277,6 +334,8 @@ switch (roundStatus) {
 ## Related
 
 - [`ROUND_LIFECYCLE.md`](../ROUND_LIFECYCLE.md) — Round lifecycle invariants and resolution logic.
-- [`docs/EVENT_SCHEMA.md`](EVENT_SCHEMA.md) — On-chain events emitted at each lifecycle transition.
+- [`docs/EVENT_SCHEMA.md`](EVENT_SCHEMA.md) — On-chain events emitted at each lifecycle transition, including [`("round", "pending")`](EVENT_SCHEMA.md#round-pending), [`("round", "finalized")`](EVENT_SCHEMA.md#round-finalized), and [`("round", "voided")`](EVENT_SCHEMA.md#round-voided).
+- [`docs/CONTRACT_ERRORS.md`](CONTRACT_ERRORS.md) — Canonical `ContractError` numeric codes (including `ClaimLocked = 92`).
+- [`docs/WALLET_ERROR_GUIDE.md`](WALLET_ERROR_GUIDE.md) — Consumer-facing wallet error integration guide.
 - [`contracts/src/types.rs`](../contracts/src/types.rs) — Rust enum definitions.
 - [`bindings/src/index.ts`](../bindings/src/index.ts) — TypeScript bindings.

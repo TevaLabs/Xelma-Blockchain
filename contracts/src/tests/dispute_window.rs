@@ -103,7 +103,7 @@ fn void_during_window_refunds_exact_stakes_and_conserves_pot() {
     assert_eq!(client.get_pending_winnings(&bob), 0);
     assert_eq!(
         client.try_finalize_round(&round_id),
-        Err(Ok(ContractError::RoundNotEnded))
+        Err(Ok(ContractError::ClaimLocked))
     );
 
     let treasury_before = client.get_protocol_fee_treasury();
