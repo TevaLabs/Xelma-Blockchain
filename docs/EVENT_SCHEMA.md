@@ -1096,3 +1096,15 @@ Emitted when the admin-armed heartbeat health override is consumed during
 | XLM price      | 4 dec.     | × 10 000     | 0.2297 XLM = `2297`                 |
 | Duration       | ledgers    | ~5 s/ledger  | 12 ledgers ≈ 60 seconds             |
 | Timestamp      | Unix epoch | seconds      | `1_700_000_000` = 2023-11-14 ~22:13 |
+
+---
+
+## Dispute staging event cross-reference (Schema v3)
+
+Dispute staging (`set_dispute_ledgers`, `void_round`, `finalize_round`) relies on the following canonical events under `CURRENT_SCHEMA_VERSION = 3`:
+
+- `("round", "pending")` — emitted when `resolve_round`, `resolve_round_multi`, or `resolve_round_committee` stages a `PendingOutcome` (`dispute_ledgers > 0`).
+- `("round", "voided")` — emitted when `void_round` refunds all participants before `deadline_ledger`.
+- `("round", "finalized")` — emitted when `finalize_round` completes settlement at or after `deadline_ledger`.
+- `("config", "updated")` — emitted by `set_dispute_ledgers` and timelocked `apply_config_change` with `ConfigChangeKind::DisputeLedgers`, `ConfigChangePayload::DisputeLedgers(old)`, and `ConfigChangePayload::DisputeLedgers(new)`.
+- `("round", "summary")` and `("payout", "outcome")` — emitted on terminal `void_round` / `finalize_round`; note that in `contracts/src/types.rs`, `RoundArchiveStatus::Voided = 3` and `UserOutcomeType::Void = 4` (`Cancel = 3`).

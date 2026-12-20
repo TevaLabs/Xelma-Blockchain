@@ -86,6 +86,30 @@ The harness checks these invariants after every dispute action:
 
 Cases 0 and 1 begin with a fixed prologue, `StageRound` then `VoidRound` for case 0 and `StageRound` then `FinalizeRound` for case 1, so every run reaches both success paths. The harness prints a `Dispute action coverage` line. In fast mode the test fails if any dispute path (staged, voided, finalized, rejected void, rejected finalize) was never exercised.
 
+### Protocol-fee timelock actions & invariants
+
+`set_protocol_fee_bps` schedules a `ConfigChangeKind::ProtocolFeeBps` update behind the `CONFIG_TIMELOCK_LEDGERS` (`1_440`-ledger) delay rather than taking effect immediately. The harness maintains a shadow timelock model (`FeeTimelockShadow`: `active_bps` and `pending`) across both `FUZZ_MODE=fast` and `FUZZ_MODE=extended` using these generator actions and weights:
+
+| Action | Weight | What it does |
+|---|---|---|
+| `SetFeeBps { bps }` | `3` | Calls `set_protocol_fee_bps` (`schedule_protocol_fee_bps`) with valid rates (`None`, `1`, `100`, `500`, `MAX_PROTOCOL_FEE_BPS = 1_000`) and out-of-range rates (`0`, `1_001`, `10_001`, `u32::MAX`). |
+| `ApplyFeeBps { early }` | `3` | Calls `apply_scheduled_changes(ConfigChangeKind::ProtocolFeeBps)`. When `early == false` and a change is pending, advances the ledger to `activation_ledger` first; when `early == true`, calls at the current ledger. |
+| `CancelFeeBps` | `2` | Calls `cancel_config_change(ConfigChangeKind::ProtocolFeeBps)` in empty, open, paused, and post-activation states. |
+| `AdvanceLedger { ledgers }` | `2` | Interleaves ledger sequence advances (`1`, `5`, `50`, `720`, `1_440` ledgers) with lifecycle and timelock operations. |
+| `UnauthorizedFeeBps { cancel }` | `1` | Exercises a non-admin caller via `env.mock_auths` against `set_protocol_fee_bps` or `cancel_config_change` and asserts no state change. |
+
+Case 2 opens with a deterministic fee-timelock prologue (`SetFeeBps` out-of-range -> valid `SetFeeBps` -> duplicate `SetFeeBps` -> early `ApplyFeeBps` -> `StageRound` + `FinalizeRound` while pending -> `ApplyFeeBps` -> `SetFeeBps` + `CancelFeeBps` -> `UnauthorizedFeeBps`), and fast mode asserts `Fee timelock coverage` reaches every transition. After every relevant step, the harness checks:
+
+10. **Active Fee Immutability**: `get_protocol_fee_bps()` never changes except through a successful `apply_scheduled_changes` after `CONFIG_TIMELOCK_LEDGERS`.
+11. **Timelocked Apply Commit**: a successful `apply_scheduled_changes` sets active `ProtocolFeeBps` to the previously pending value and clears `PendingConfigChange(ProtocolFeeBps)`.
+12. **Timelocked Cancel Isolation**: a successful `cancel_config_change` (before `activation_ledger`) clears `PendingConfigChange(ProtocolFeeBps)` and leaves the active fee unchanged; calling after `activation_ledger` fails with `RoundNotCancellable` and leaves state unchanged.
+13. **Empty Apply/Cancel Are Inert**: calling `apply_scheduled_changes` or `cancel_config_change` with nothing pending fails without mutating balances, pending winnings, funds, or fee config.
+14. **Early Apply Rejection**: calling `apply_scheduled_changes` before `activation_ledger` fails with `RoundNotEnded` and leaves state unchanged.
+15. **Fee Bounds Enforcement**: out-of-range values (`Some(0)` and `> MAX_PROTOCOL_FEE_BPS`) fail with `InvalidProtocolFeeBps` and never become pending or active.
+16. **Duplicate Schedule Rejection**: scheduling a fee change while one is already pending fails with `RoundAlreadyActive` and preserves the original pending entry.
+17. **Settlement Uses Active Fee, Never Pending**: on every competitive UpDown settlement (`resolve_round` when `dispute_ledgers == 0` or `finalize_round` when staged), the collected fee (`Δtreasury + Δinsurance`) equals the pure reference fee for `active_bps`, never the unapplied pending value.
+18. **Unauthorized Caller Rejection**: non-admin calls to `set_protocol_fee_bps` or `cancel_config_change` fail without altering balances, active fee, or pending fee state.
+
 ---
 
 ## Extending the Harness

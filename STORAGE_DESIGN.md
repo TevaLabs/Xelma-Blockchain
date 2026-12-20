@@ -232,3 +232,17 @@ overrides the round pool totals to inject a simulated losing pool.
 | `bench_resolve_cleans_indexed_keys` | After resolution, all per-user keys + the participant list are removed. |
 | `bench_large_round_resolves_correctly` | 60-participant round resolves with correct payouts and full storage cleanup. |
 | `bench_precision_mode_indexed_keys` | Same indexed layout used for `PrecisionPosition` keys. |
+
+## Dispute Staging Storage (Schema v3)
+
+Under `CURRENT_SCHEMA_VERSION = 3`, dispute-window settlement uses the following persistent storage entries:
+
+| Key | Value Type | Persistence & TTL | Lifecycle |
+|---|---|---|---|
+| `DataKeyScoped::PendingOutcome(round_id)` | `PendingOutcome` | Persistent; refreshed with `TTL_BUMP_THRESHOLD` (`17_280`) / `TTL_BUMP_AMOUNT` (`518_400`) in `read_pending_outcome` and `write_pending_outcome` | Written when `dispute_ledgers > 0` during `resolve_round`, `resolve_round_multi`, or `resolve_round_committee`; removed by `remove_pending_outcome` in `void_round` or `finalize_round`. |
+| `"DisputeLedgers"` (`Symbol`, `config.rs`; `DataKeyCore::DisputeLedgers` in `types.rs`) | `u32` | Persistent; TTL extended via `_extend_ttl_symbol` on write and non-zero reads | Configured via `set_dispute_ledgers` or timelocked `ConfigChangeKind::DisputeLedgers` (`DEFAULT_DISPUTE_LEDGERS = 0`, `MAX_DISPUTE_LEDGERS = 120_960`). |
+| `DataKeyScoped::PendingConfigChange(ConfigChangeKind::DisputeLedgers)` | `PendingConfigChange` | Persistent | Stores timelocked `ConfigChangePayload::DisputeLedgers(u32)` updates until `apply_config_change` or `cancel_config_change`. |
+
+### `PendingOutcome` layout and round-key retention
+
+`PendingOutcome` stores `{ round: Round, final_price: u128, confidence: Option<u32>, resolved_at_ledger: u32, deadline_ledger: u32 }`. When an outcome is staged, `ActiveRound` is removed immediately so new rounds can be created while an older round is inside its dispute window, whereas `RoundParticipants(round_id)` and per-user `Position` / `PrecisionPosition` / `PrecisionCommitment` keys remain in persistent storage until `_clear_dispute_round_storage` runs during `void_round` or `finalize_round`. Terminal `void_round` archives the round with `RoundArchiveStatus::Voided` (`3`) and records per-user `UserRoundOutcome` entries with `UserOutcomeType::Void` (`4`).

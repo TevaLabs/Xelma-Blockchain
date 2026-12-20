@@ -37,7 +37,7 @@ const VECTORS_JSON: &str = include_str!(concat!(
 ));
 
 #[derive(Deserialize, Serialize)]
-struct VectorFile {
+pub(crate) struct VectorFile {
     #[serde(rename = "$schema_note")]
     schema_note: String,
     updown_fee: StdVec<UpdownFeeCase>,
@@ -47,6 +47,7 @@ struct VectorFile {
     split_pot_among_winners: StdVec<SplitPotCase>,
     deviation_bps: StdVec<DeviationCase>,
     precision_remainder_ordering: StdVec<RemainderOrderingCase>,
+    pub(crate) precision_mixed_reveal_forfeit: StdVec<MixedRevealForfeitCase>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -95,10 +96,10 @@ struct UpdownPayoutsCase {
 }
 
 #[derive(Deserialize, Serialize, Clone)]
-struct JsonPrecisionEntry {
-    predicted_price: u128,
-    amount: i128,
-    revealed: bool,
+pub(crate) struct JsonPrecisionEntry {
+    pub(crate) predicted_price: u128,
+    pub(crate) amount: i128,
+    pub(crate) revealed: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -136,12 +137,24 @@ struct RemainderOrderingCase {
     expected_payouts: StdVec<i128>,
 }
 
-fn load_vectors() -> VectorFile {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct MixedRevealForfeitCase {
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    pub(crate) final_price: u128,
+    pub(crate) fee_bps: Option<u32>,
+    pub(crate) entries: StdVec<JsonPrecisionEntry>,
+    pub(crate) expected_payouts: StdVec<i128>,
+    pub(crate) expected_fee: i128,
+}
+
+pub(crate) fn load_vectors() -> VectorFile {
     serde_json::from_str(VECTORS_JSON)
         .expect("contracts/test_vectors/settlement_math.json must parse as VectorFile")
 }
 
-fn to_precision_entries(entries: &[JsonPrecisionEntry]) -> StdVec<PrecisionEntry> {
+pub(crate) fn to_precision_entries(entries: &[JsonPrecisionEntry]) -> StdVec<PrecisionEntry> {
     entries
         .iter()
         .enumerate()
@@ -326,6 +339,50 @@ fn golden_vectors_precision_remainder_ordering() {
     }
 }
 
+#[test]
+fn golden_vectors_precision_mixed_reveal_forfeit() {
+    for case in load_vectors().precision_mixed_reveal_forfeit {
+        let entries = to_precision_entries(&case.entries);
+        let results = compute_precision_payouts(&entries, case.final_price, case.fee_bps)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "case '{}': compute_precision_payouts errored: {:?}",
+                    case.name, e
+                )
+            });
+
+        let got_payouts: StdVec<i128> = results.iter().map(|r| r.payout).collect();
+        assert_eq!(
+            got_payouts, case.expected_payouts,
+            "case '{}': payouts",
+            case.name
+        );
+
+        let total_staked: i128 = case.entries.iter().map(|e| e.amount).sum();
+        let (distributable, fee) = compute_precision_fee(total_staked, case.fee_bps)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "case '{}': compute_precision_fee errored: {:?}",
+                    case.name, e
+                )
+            });
+        assert_eq!(fee, case.expected_fee, "case '{}': fee", case.name);
+
+        let total_paid: i128 = got_payouts.iter().sum();
+        assert_eq!(
+            total_paid, distributable,
+            "case '{}': total_paid must equal distributable",
+            case.name
+        );
+        assert_eq!(
+            total_paid + fee,
+            total_staked,
+            "case '{}': conservation (paid + fee must equal staked)",
+            case.name
+        );
+    }
+}
+
 /// Not a check — overwrites `contracts/test_vectors/settlement_math.json`
 /// with every `expected_*`/`expected`/`expected_payouts` field recomputed
 /// from the *current* `settlement_math` implementation, keeping each case's
@@ -408,6 +465,15 @@ fn regenerate_vectors_file() {
         let entries = to_precision_entries(&c.entries);
         let results = compute_precision_payouts(&entries, c.final_price, None).unwrap();
         c.expected_payouts = results.into_iter().map(|r| r.payout).collect();
+    }
+
+    for c in &mut vectors.precision_mixed_reveal_forfeit {
+        let entries = to_precision_entries(&c.entries);
+        let results = compute_precision_payouts(&entries, c.final_price, c.fee_bps).unwrap();
+        let total_pot: i128 = c.entries.iter().map(|e| e.amount).sum();
+        let (_, fee) = compute_precision_fee(total_pot, c.fee_bps).unwrap();
+        c.expected_payouts = results.into_iter().map(|r| r.payout).collect();
+        c.expected_fee = fee;
     }
 
     let rendered = serde_json::to_string_pretty(&vectors).expect("VectorFile must serialize");

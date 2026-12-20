@@ -501,5 +501,141 @@
         549
       ]
     }
+  ],
+  "precision_mixed_reveal_forfeit": [
+    {
+      "name": "mixed_reveal_forfeit_fee_off_with_loser_and_remainder",
+      "note": "Fee OFF (null). Sorted entries: [0]=winner(price 2000, stake 40), [1]=revealed loser(2100, 30), [2]=unrevealed forfeiter(2000, 55, revealed=false), [3]=winner(2000, 50). total_pot = 40+30+55+50 = 175. fee = 0, distributable = 175. 2 winners: 175 / 2 = 87 rem 1 -> [0]=88, [1]=0, [2]=0, [3]=87. Sum = 88+87 = 175.",
+      "final_price": 2000,
+      "fee_bps": null,
+      "entries": [
+        {
+          "predicted_price": 2000,
+          "amount": 40,
+          "revealed": true
+        },
+        {
+          "predicted_price": 2100,
+          "amount": 30,
+          "revealed": true
+        },
+        {
+          "predicted_price": 2000,
+          "amount": 55,
+          "revealed": false
+        },
+        {
+          "predicted_price": 2000,
+          "amount": 50,
+          "revealed": true
+        }
+      ],
+      "expected_payouts": [
+        88,
+        0,
+        0,
+        87
+      ],
+      "expected_fee": 0
+    },
+    {
+      "name": "mixed_reveal_forfeit_fee_on_single_winner_with_loser",
+      "note": "Fee ON (500 bps = 5%). Sorted entries: [0]=winner(2500, 100), [1]=revealed loser(2600, 200), [2]=unrevealed forfeiter(2500, 300, revealed=false). total_pot = 100+200+300 = 600. fee = floor(600 * 500 / 10000) = 30. distributable = 600 - 30 = 570. 1 winner -> [0]=570, [1]=0, [2]=0. Sum + fee = 570 + 30 = 600.",
+      "final_price": 2500,
+      "fee_bps": 500,
+      "entries": [
+        {
+          "predicted_price": 2500,
+          "amount": 100,
+          "revealed": true
+        },
+        {
+          "predicted_price": 2600,
+          "amount": 200,
+          "revealed": true
+        },
+        {
+          "predicted_price": 2500,
+          "amount": 300,
+          "revealed": false
+        }
+      ],
+      "expected_payouts": [
+        570,
+        0,
+        0
+      ],
+      "expected_fee": 30
+    },
+    {
+      "name": "mixed_reveal_forfeit_fee_on_tied_winners_indivisible_remainder",
+      "note": "Fee ON (300 bps = 3%). Sorted entries: [0]=winner(2990, 120, diff 10), [1]=unrevealed forfeiter(3000, 250, revealed=false), [2]=winner(3010, 180, diff 10), [3]=revealed loser(3500, 150, diff 500). total_pot = 120+250+180+150 = 700. fee = floor(700 * 300 / 10000) = 21. distributable = 700 - 21 = 679. 2 winners: 679 / 2 = 339 rem 1 -> [0]=340, [1]=0, [2]=339, [3]=0. Sum + fee = 340 + 339 + 21 = 700.",
+      "final_price": 3000,
+      "fee_bps": 300,
+      "entries": [
+        {
+          "predicted_price": 2990,
+          "amount": 120,
+          "revealed": true
+        },
+        {
+          "predicted_price": 3000,
+          "amount": 250,
+          "revealed": false
+        },
+        {
+          "predicted_price": 3010,
+          "amount": 180,
+          "revealed": true
+        },
+        {
+          "predicted_price": 3500,
+          "amount": 150,
+          "revealed": true
+        }
+      ],
+      "expected_payouts": [
+        340,
+        0,
+        339,
+        0
+      ],
+      "expected_fee": 21
+    },
+    {
+      "name": "mixed_reveal_forfeit_fee_on_fractional_fee_truncation",
+      "note": "Fee ON (250 bps = 2.5%). Sorted entries: [0..2]=3 tied winners(1000, stakes 100/200/300), [3]=unrevealed forfeiter(1200, 450, revealed=false). total_pot = 100+200+300+450 = 1050. fee = floor(1050 * 250 / 10000) = floor(26.25) = 26. distributable = 1050 - 26 = 1024. 3 winners: 1024 / 3 = 341 rem 1 -> [0]=342, [1]=341, [2]=341, [3]=0. Sum + fee = 342 + 341 + 341 + 26 = 1050.",
+      "final_price": 1000,
+      "fee_bps": 250,
+      "entries": [
+        {
+          "predicted_price": 1000,
+          "amount": 100,
+          "revealed": true
+        },
+        {
+          "predicted_price": 1000,
+          "amount": 200,
+          "revealed": true
+        },
+        {
+          "predicted_price": 1000,
+          "amount": 300,
+          "revealed": true
+        },
+        {
+          "predicted_price": 1200,
+          "amount": 450,
+          "revealed": false
+        }
+      ],
+      "expected_payouts": [
+        342,
+        341,
+        341,
+        0
+      ],
+      "expected_fee": 26
+    }
   ]
 }

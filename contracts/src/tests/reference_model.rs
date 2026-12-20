@@ -13,7 +13,14 @@
 
 extern crate std;
 
-use soroban_sdk::Address;
+use crate::common::sort_addresses;
+use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
+use crate::types::{DataKeyCore, OraclePayload};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    xdr::ToXdr,
+    Address, Bytes, BytesN, Env, Vec as SorobanVec,
+};
 use std::collections::BTreeMap;
 use std::string::{String, ToString};
 use std::vec::Vec;
@@ -496,4 +503,215 @@ pub fn assert_refund_fee_conservation(
         "[seed={seed_label}] Refund conservation violated: \
          refunds={sum_refunds} pot={total_pot}"
     );
+}
+
+// ─── Precision mixed-reveal forfeit reference & contract parity (#992) ──────
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefPrecisionEntry {
+    pub predicted_price: u128,
+    pub amount: i128,
+    pub revealed: bool,
+}
+
+/// Pure reference model for Precision settlement with mixed revealed and
+/// unrevealed commitments (canonical address-sorted input order).
+///
+/// - When no entry is revealed, every participant is refunded their stake and
+///   the fee is 0.
+/// - When at least one entry is revealed, unrevealed entries forfeit their
+///   stakes into `total_pot` and receive 0; `ref_precision_settle` computes
+///   `(distributable, fee)` over `total_pot`; and `distributable` is split
+///   evenly among closest revealed guesses with any indivisible remainder
+///   assigned to the first winner in input (canonical) order.
+pub fn ref_precision_mixed_reveal_settle(
+    entries: &[RefPrecisionEntry],
+    final_price: u128,
+    fee_bps: Option<u32>,
+) -> (Vec<i128>, i128) {
+    let total_pot: i128 = entries.iter().map(|e| e.amount).sum();
+    if entries.is_empty() || total_pot <= 0 {
+        return (entries.iter().map(|_| 0).collect(), 0);
+    }
+
+    let mut min_diff: Option<u128> = None;
+    let mut winner_indices: Vec<usize> = Vec::new();
+
+    for (idx, entry) in entries.iter().enumerate() {
+        if !entry.revealed {
+            continue;
+        }
+        let diff = entry.predicted_price.abs_diff(final_price);
+        match min_diff {
+            None => {
+                min_diff = Some(diff);
+                winner_indices.push(idx);
+            }
+            Some(best) if diff < best => {
+                min_diff = Some(diff);
+                winner_indices.clear();
+                winner_indices.push(idx);
+            }
+            Some(best) if diff == best => {
+                winner_indices.push(idx);
+            }
+            _ => {}
+        }
+    }
+
+    if winner_indices.is_empty() {
+        // All-unrevealed refund path: no fee, full stake returned per participant.
+        return (entries.iter().map(|e| e.amount).collect(), 0);
+    }
+
+    let winner_count = winner_indices.len() as i128;
+    let (distributable, fee) = ref_precision_settle(total_pot, winner_count, fee_bps);
+    let per_winner = distributable / winner_count;
+    let remainder = distributable % winner_count;
+
+    let mut payouts = std::vec![0i128; entries.len()];
+    for (pos, &winner_idx) in winner_indices.iter().enumerate() {
+        payouts[winner_idx] = if pos == 0 {
+            per_winner + remainder
+        } else {
+            per_winner
+        };
+    }
+    (payouts, fee)
+}
+
+fn make_test_commitment(env: &Env, price: u128, salt: &BytesN<32>) -> BytesN<32> {
+    let mut preimage = Bytes::new(env);
+    preimage.append(&price.to_xdr(env));
+    preimage.append(&salt.clone().to_xdr(env));
+    env.crypto().sha256(&preimage).into()
+}
+
+fn deterministic_salt(env: &Env, seed: u8) -> BytesN<32> {
+    let mut bytes = [0u8; 32];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = seed.wrapping_add(i as u8).wrapping_mul(17).wrapping_add(3);
+    }
+    bytes[0] = seed | 0x80;
+    bytes[31] = seed ^ 0x5A;
+    BytesN::from_array(env, &bytes)
+}
+
+#[test]
+fn test_precision_mixed_reveal_forfeit_parity_against_contract() {
+    let vectors = super::settlement_math_vectors::load_vectors();
+    assert!(
+        !vectors.precision_mixed_reveal_forfeit.is_empty(),
+        "precision_mixed_reveal_forfeit vectors must not be empty"
+    );
+
+    for case in vectors.precision_mixed_reveal_forfeit {
+        let ref_entries: Vec<RefPrecisionEntry> = case
+            .entries
+            .iter()
+            .map(|e| RefPrecisionEntry {
+                predicted_price: e.predicted_price,
+                amount: e.amount,
+                revealed: e.revealed,
+            })
+            .collect();
+        let (ref_payouts, ref_fee) =
+            ref_precision_mixed_reveal_settle(&ref_entries, case.final_price, case.fee_bps);
+        assert_eq!(
+            ref_payouts, case.expected_payouts,
+            "case '{}': reference_model payouts disagree with vector",
+            case.name
+        );
+        assert_eq!(
+            ref_fee, case.expected_fee,
+            "case '{}': reference_model fee disagrees with vector",
+            case.name
+        );
+
+        // Execute the real contract resolve with the exact same inputs.
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        client.initialize(&admin, &oracle);
+        client.update_oracle_heartbeat(&0u32);
+
+        if let Some(bps) = case.fee_bps {
+            env.as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .set(&DataKeyCore::ProtocolFeeBps, &bps);
+            });
+        }
+
+        let mut raw_users = SorobanVec::new(&env);
+        for _ in 0..case.entries.len() {
+            let user = Address::generate(&env);
+            client.mint_initial(&user);
+            raw_users.push_back(user);
+        }
+        let sorted_users = sort_addresses(raw_users);
+
+        let start_price = case.final_price.max(1);
+        client.create_round(&start_price, &Some(1u32));
+
+        let mut salts: Vec<BytesN<32>> = Vec::with_capacity(case.entries.len());
+        for (i, entry) in case.entries.iter().enumerate() {
+            let user = sorted_users.get(i as u32).unwrap();
+            let salt = deterministic_salt(&env, (i as u8).wrapping_add(1));
+            let commitment = make_test_commitment(&env, entry.predicted_price, &salt);
+            client.commit_prediction(&user, &commitment, &entry.amount);
+            salts.push(salt);
+        }
+
+        env.ledger().with_mut(|li| li.sequence_number = 7);
+        for (i, entry) in case.entries.iter().enumerate() {
+            if entry.revealed {
+                let user = sorted_users.get(i as u32).unwrap();
+                client.reveal_prediction(&user, &entry.predicted_price, &salts[i]);
+            }
+        }
+
+        env.ledger().with_mut(|li| li.sequence_number = 12);
+        let round = client.get_active_round().expect("active round");
+        let treasury_before = client.get_protocol_fee_treasury();
+        client.resolve_round(&OraclePayload {
+            price: case.final_price,
+            timestamp: env.ledger().timestamp(),
+            round_id: round.start_ledger,
+            nonce: 1u64,
+            network_id: env.ledger().network_id(),
+            contract_addr: contract_id.clone(),
+            confidence: None,
+            attestation: None,
+        });
+
+        let treasury_delta = client.get_protocol_fee_treasury() - treasury_before;
+        assert_eq!(
+            treasury_delta, ref_fee,
+            "case '{}': contract treasury fee credit disagrees with reference_model",
+            case.name
+        );
+
+        let mut total_out: i128 = treasury_delta;
+        for (i, expected_payout) in ref_payouts.iter().enumerate() {
+            let user = sorted_users.get(i as u32).unwrap();
+            let pending = client.get_pending_winnings(&user);
+            assert_eq!(
+                pending, *expected_payout,
+                "case '{}': participant {} credit disagrees with reference_model",
+                case.name, i
+            );
+            total_out += pending;
+        }
+
+        let total_in: i128 = case.entries.iter().map(|e| e.amount).sum();
+        assert_eq!(
+            total_in, total_out,
+            "case '{}': conservation violated (total_in={} total_out={})",
+            case.name, total_in, total_out
+        );
+    }
 }
