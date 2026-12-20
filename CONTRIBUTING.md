@@ -240,6 +240,16 @@ environment variables:
 - `SKIP_NETWORK_START=1` — reuse an already-running `local` network container
   instead of starting/stopping one (handy when iterating).
 - `KEEP_NETWORK=1` — leave the container running after the script exits.
+- `DISPUTE_LEDGERS=<N>` — enable staged dispute settlement (default `0`). When
+  `> 0`, configures `set_dispute_ledgers`, asserts `resolve_round` emits
+  `(round, pending)`, verifies early `finalize_round` fails on-chain with
+  `ClaimLocked` (`#92`), waits for the window to elapse, calls `finalize_round`,
+  and claims winnings.
+- `E2E_DISPUTE_VOID=1` — requires `DISPUTE_LEDGERS > 0`; after verifying early
+  `finalize_round` returns `ClaimLocked`, calls `void_round` within the window
+  and asserts `(round, voided)` plus exact stake refund via `claim_winnings`.
+  Both staged dispute variants also run in the optional/nightly
+  `e2e-smoke-dispute` CI job (`.github/workflows/ci.yml`).
 
 ## Canonical Contract Crate
 
