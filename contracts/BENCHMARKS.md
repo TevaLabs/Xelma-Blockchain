@@ -67,6 +67,42 @@ Soroban transaction budget. CI publishes the untruncated measurements in its
 `cost-benchmarks` artifact; copy those values here only from a green run on the
 same SDK version.
 
+## `claim_many` batch size guidance (Issue #1013)
+
+`claim_many(users)` does full per-user work (auth, pending-winnings read/remove,
+balance or token transfer, event) for every address, so cost grows with N.
+
+- **Hard cap:** `MAX_CLAIM_BATCH_SIZE = 50`
+  ([`common.rs`](src/common.rs)). A larger batch is rejected before any work
+  with `ContractError::ClaimBatchTooLarge` (`#87`, [`errors.rs`](src/errors.rs)).
+  Duplicate addresses are rejected with `DuplicateClaimAddress`. `PageSizeExceeded`
+  (`#94`) is the *read-pagination* limit (`MAX_PAGE_SIZE = 100`) and is **not**
+  returned by `claim_many`.
+- **Recommendation:** never send more than 50 addresses; split larger sets into
+  chunks of at most 50. If your wallet simulates the transaction and sees a
+  resource-limit failure, halve N and retry. Every claimant must sign
+  (`require_auth` per user), so N is also bounded by how many signatures your
+  flow can collect.
+- **Guardrail:** `bench_cost_claim_many_batch_sizes` asserts N = 50 stays
+  within the per-transaction CPU and memory budget.
+
+Measured cost (fill from a real run, see below):
+
+| N  | CPU instructions | Memory bytes |
+| -- | ---------------- | ------------ |
+| 1  | _record_         | _record_     |
+| 10 | _record_         | _record_     |
+| 25 | _record_         | _record_     |
+| 50 | _record_         | _record_     |
+
+Re-run the benchmark:
+
+```bash
+cargo test --package xelma-contract bench_cost_claim_many_batch_sizes -- --nocapture
+```
+
+Each run prints `[cost-benchmark] name=claim_many_n<N> cpu_instructions=... memory_bytes=...`.
+
 ## CI integration
 
 The CI `rust-test` job runs the full workspace test suite (which includes these
