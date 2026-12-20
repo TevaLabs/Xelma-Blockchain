@@ -2,6 +2,7 @@
 //! Security tests for Oracle data freshness and round validation.
 
 use super::config_helpers::{apply_oracle_max_deviation_bps, apply_oracle_stale_threshold};
+use crate::common::{DEFAULT_ORACLE_TIMESTAMP_SKEW, MAX_ORACLE_TIMESTAMP_SKEW};
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
 use crate::types::{DataKeyCore, DataKeyScoped, HbGateConfig, HbGateKey, OraclePayload};
@@ -150,6 +151,182 @@ fn test_resolve_round_future_timestamp() {
 
     let result = client.try_resolve_round(&payload);
     assert_eq!(result, Err(Ok(ContractError::FutureOracleData)));
+}
+
+// ─── Far-future oracle timestamp boundary (Issue #1006) ──────────────────────
+//
+// `resolve_round` applies two timestamp checks, in this order:
+//   1. `payload.timestamp > ledger.timestamp()` -> `FutureOracleData` (#24).
+//      No skew applies: the skew only widens the *round window*, never the
+//      "not in the future" rule.
+//   2. `timestamp` outside `[start - skew, end_estimate + skew]`
+//      -> `OracleTimestampOutsideWindow` (#66).
+// The skew constants are `DEFAULT_ORACLE_TIMESTAMP_SKEW` (300 s) and
+// `MAX_ORACLE_TIMESTAMP_SKEW` (86_400 s) in `common.rs`. A far-future
+// attestation must therefore be rejected even when the skew is at its maximum,
+// otherwise it could be pre-positioned for a later round.
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Accepted,
+    Rejected(ContractError),
+}
+
+/// Round starts at ts=0 with end_ledger=12 (end_estimate=60). The ledger clock
+/// is then moved to `now` and a payload stamped `ts` is submitted, optionally
+/// with the oracle skew overridden to `skew`.
+fn resolve_at(now: u64, skew: Option<u64>, ts: u64) -> Outcome {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+
+    client.initialize(&admin, &oracle);
+    client.create_round(&1_0000000, &None);
+    env.ledger().with_mut(|li| {
+        li.timestamp = now;
+        li.sequence_number = 12;
+    });
+    if let Some(skew) = skew {
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .instance()
+                .set(&symbol_short!("otskew"), &skew);
+        });
+    }
+
+    let payload = OraclePayload {
+        price: 1_5000000,
+        timestamp: ts,
+        round_id: 0,
+        nonce: 1u64,
+        network_id: env.ledger().network_id(),
+        contract_addr: contract_id.clone(),
+        confidence: None,
+        attestation: None,
+    };
+    match client.try_resolve_round(&payload) {
+        Ok(_) => Outcome::Accepted,
+        Err(Ok(e)) => Outcome::Rejected(e),
+        Err(Err(e)) => panic!("unexpected host error: {e:?}"),
+    }
+}
+
+#[test]
+fn test_oracle_far_future_timestamp_boundary_table() {
+    use ContractError::{FutureOracleData, OracleTimestampOutsideWindow};
+    use Outcome::{Accepted, Rejected};
+
+    let default_skew = DEFAULT_ORACLE_TIMESTAMP_SKEW; // 300
+    let max_skew = MAX_ORACLE_TIMESTAMP_SKEW; // 86_400
+    let upper = 60 + default_skew; // end_estimate + default skew = 360
+
+    // (label, now, skew override, payload ts, expected)
+    let table: [(&str, u64, Option<u64>, u64, Outcome); 14] = [
+        // Default skew, clock parked on the window's upper bound.
+        (
+            "default: ts == now == upper bound",
+            upper,
+            None,
+            upper,
+            Accepted,
+        ),
+        (
+            "default: ts == now + 1",
+            upper,
+            None,
+            upper + 1,
+            Rejected(FutureOracleData),
+        ),
+        (
+            "default: ts == now + skew",
+            upper,
+            None,
+            upper + default_skew,
+            Rejected(FutureOracleData),
+        ),
+        (
+            "default: ts == now + skew + 1",
+            upper,
+            None,
+            upper + default_skew + 1,
+            Rejected(FutureOracleData),
+        ),
+        // Past the window but not in the future: window check, not future check.
+        (
+            "default: ts == now == upper + 1",
+            upper + 1,
+            None,
+            upper + 1,
+            Rejected(OracleTimestampOutsideWindow),
+        ),
+        // Maximum skew: skew never makes the future acceptable.
+        ("max skew: ts == now", 1000, Some(max_skew), 1000, Accepted),
+        (
+            "max skew: ts == now + 1",
+            1000,
+            Some(max_skew),
+            1001,
+            Rejected(FutureOracleData),
+        ),
+        (
+            "max skew: ts == now + max skew",
+            1000,
+            Some(max_skew),
+            1000 + max_skew,
+            Rejected(FutureOracleData),
+        ),
+        (
+            "max skew: ts == now + max skew + 1",
+            1000,
+            Some(max_skew),
+            1000 + max_skew + 1,
+            Rejected(FutureOracleData),
+        ),
+        (
+            "max skew: ts == u64::MAX",
+            1000,
+            Some(max_skew),
+            u64::MAX,
+            Rejected(FutureOracleData),
+        ),
+        // Clock parked on the max-skew upper bound (60 + 86_400).
+        (
+            "max skew: ts == now == upper bound",
+            60 + max_skew,
+            Some(max_skew),
+            60 + max_skew,
+            Accepted,
+        ),
+        (
+            "max skew: ts == upper bound + 1",
+            60 + max_skew,
+            Some(max_skew),
+            60 + max_skew + 1,
+            Rejected(FutureOracleData),
+        ),
+        // Zero skew: window is exactly [0, 60].
+        (
+            "zero skew: ts == now == end_estimate",
+            60,
+            Some(0),
+            60,
+            Accepted,
+        ),
+        (
+            "zero skew: ts == end_estimate + 1",
+            60,
+            Some(0),
+            61,
+            Rejected(FutureOracleData),
+        ),
+    ];
+
+    for (label, now, skew, ts, expected) in table {
+        assert_eq!(resolve_at(now, skew, ts), expected, "{label}");
+    }
 }
 
 // ─── Cancel-round security tests (Issue #111) ────────────────────────────────

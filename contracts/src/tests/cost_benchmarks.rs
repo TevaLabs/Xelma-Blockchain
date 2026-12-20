@@ -25,12 +25,12 @@
 
 extern crate std;
 
-use crate::common::LEADERBOARD_LIMIT;
+use crate::common::{LEADERBOARD_LIMIT, MAX_CLAIM_BATCH_SIZE};
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
-use crate::types::{BetSide, OraclePayload};
+use crate::types::{BetSide, DataKey, OraclePayload};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    Address, Env,
+    Address, Env, Vec,
 };
 
 // ─── Baseline ceilings (CPU instructions, memory bytes) ──────────────────────
@@ -202,6 +202,38 @@ fn bench_cost_claim_winnings() {
     assert!(claimed > 0, "alice should have winnings to claim");
     assert!(cpu <= CLAIM_CPU_MAX, "claim_winnings CPU regression: {cpu}");
     assert!(mem <= CLAIM_MEM_MAX, "claim_winnings MEM regression: {mem}");
+}
+
+/// `claim_many` cost vs batch size (Issue #1013). Every user has pending
+/// winnings, so each entry does the full per-user work. Wallet guidance in
+/// `contracts/BENCHMARKS.md` is derived from this output.
+#[test]
+fn bench_cost_claim_many_batch_sizes() {
+    for n in [1u32, 10, 25, MAX_CLAIM_BATCH_SIZE] {
+        let (env, contract_id, _admin, _oracle, client) = setup();
+        let mut users: Vec<Address> = Vec::new(&env);
+        for _ in 0..n {
+            let user = Address::generate(&env);
+            env.as_contract(&contract_id, || {
+                env.storage()
+                    .persistent()
+                    .set(&DataKey::PendingWinnings(user.clone()), &1_0000000i128);
+            });
+            users.push_back(user);
+        }
+
+        let (cpu, mem, amounts) = measure(&env, || client.claim_many(&users));
+        report(&std::format!("claim_many_n{n}"), cpu, mem);
+        assert_eq!(amounts.len(), n);
+        assert!(
+            cpu <= CLAIM_CPU_MAX,
+            "claim_many n={n} CPU regression: {cpu}"
+        );
+        assert!(
+            mem <= CLAIM_MEM_MAX,
+            "claim_many n={n} MEM regression: {mem}"
+        );
+    }
 }
 
 #[test]
