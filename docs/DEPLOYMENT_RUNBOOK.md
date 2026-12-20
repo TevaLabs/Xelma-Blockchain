@@ -123,6 +123,13 @@ entrypoints, is in
   `#86 PendingWinningsNotExpired` (any new credit resets the timer),
   `#22 ContractPaused` (FullyPaused; ClaimsOnly is allowed).
 
+### 7.3 Governance approver / admin rotation
+
+Step-by-step sequence, failure modes and entrypoints are in
+[GOV_APPROVER_ROTATION_RUNBOOK.md](GOV_APPROVER_ROTATION_RUNBOOK.md). Never set
+the approver equal to the admin: approvals deadlock (`#82`) and direct
+withdraw/pause paths stay closed (`#83`).
+
 ---
 
 ## 8. Post-deployment

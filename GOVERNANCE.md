@@ -42,6 +42,9 @@ approval must come from the *other* authorized key: a proposer cannot approve
 their own proposal, and execution requires an approval. A proposal past
 `expires_at_ledger` can no longer be approved or executed.
 
+Rotating the approver or admin without breaking dual control: see
+[docs/GOV_APPROVER_ROTATION_RUNBOOK.md](docs/GOV_APPROVER_ROTATION_RUNBOOK.md).
+
 ### Constitution amendments (Issue #363)
 
 1. `establish_constitution(veto_window_ledgers, timelock_ledgers, dual_approval_required)`

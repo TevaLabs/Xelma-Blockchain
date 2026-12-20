@@ -134,6 +134,38 @@ fn test_proposal_expiration_handling() {
     assert_eq!(exec_res, Err(Ok(ContractError::ProposalExpired)));
 }
 
+/// Runbook F1 (docs/GOV_APPROVER_ROTATION_RUNBOOK.md): `set_gov_approver` does
+/// not reject `approver == admin`. With one key in both roles every approval is
+/// a self-approval, so dual control deadlocks until the admin installs a
+/// distinct approver (admin-only, no dual control needed).
+#[test]
+fn test_admin_equal_approver_blocks_dual_control_but_is_recoverable() {
+    let (_env, client, admin, approver, _oracle, _user) = setup_governance_env();
+
+    // Not rejected on-chain.
+    client.set_gov_approver(&admin);
+    assert_eq!(client.get_gov_approver(), Some(admin.clone()));
+
+    // Direct admin path stays closed (approver is set)...
+    assert_eq!(
+        client.try_withdraw_insurance_fund(&admin, &1),
+        Err(Ok(ContractError::GovUnauthorized))
+    );
+
+    // ...and the pipeline cannot be completed: proposer == approver.
+    let pid = client.propose_gov_action(&admin, &GovAction::PauseProtocol, &None);
+    assert_eq!(
+        client.try_approve_gov_proposal(&admin, &pid),
+        Err(Ok(ContractError::GovInvalidState))
+    );
+
+    // Recovery: admin installs a distinct approver, which can then approve.
+    client.set_gov_approver(&approver);
+    client.approve_gov_proposal(&approver, &pid);
+    let prop = client.get_gov_proposal(&pid).expect("proposal must exist");
+    assert_eq!(prop.status, GovProposalStatus::Approved);
+}
+
 #[test]
 fn test_proposal_cancellation_lifecycle() {
     let (_env, client, admin, approver, _oracle, _user) = setup_governance_env();
