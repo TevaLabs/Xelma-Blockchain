@@ -332,3 +332,55 @@ fn test_protocol_health_reports_access_mode() {
         "allowlist mode should surface ACCESS_RESTRICTED"
     );
 }
+
+/// Settlement payouts are deliberately *not* gated by the access policy
+/// (Issue #981).
+///
+/// `_enforce_access_control` guards the entrypoints that spend new value —
+/// `place_bet`, `place_precision_bet`, `commit_prediction`,
+/// `reveal_prediction`, `cash_out_early`, `mint_initial`. `claim_winnings` and
+/// `claim_many` move funds the user already owns, so blocking them would strand
+/// user balances behind an emergency denylist toggle. The gate is a betting
+/// restriction, not a wallet freeze: a denylisted address can still withdraw.
+///
+/// The TS bindings mirror this (see `bindings/tests/access-policy.test.ts`):
+/// `decodeAccessPolicy(...).canBet` is a betting/cash-out preflight and must
+/// never be applied to the claim paths.
+#[test]
+fn test_claim_paths_are_not_access_gated() {
+    let (env, client, _admin, _oracle) = setup();
+    let user = Address::generate(&env);
+
+    client.add_denylisted(&user);
+    assert_eq!(client.get_access_state(&user), AccessState::Denylisted);
+    assert_eq!(client.get_access_policy(&user).1, AccessState::Denylisted);
+
+    // Gated entrypoint: the denylist still denies with `AccessDenied` (code 79).
+    let denied = match client.try_mint_initial(&user) {
+        Err(Ok(e)) => e,
+        _ => panic!("expected the denylist to reject mint_initial"),
+    };
+    assert_eq!(
+        denied,
+        soroban_sdk::Error::from_contract_error(ContractError::AccessDenied as u32)
+    );
+
+    // Claim paths: no access gate, so they succeed (0 pending here) instead of
+    // returning `AccessDenied`.
+    assert_eq!(client.claim_winnings(&user), 0);
+    let amounts = client.claim_many(&soroban_sdk::vec![&env, user.clone()]);
+    assert_eq!(amounts.get(0).unwrap(), 0);
+
+    // Allowlist mode does not change that: claims stay open, betting does not.
+    let stranger = Address::generate(&env);
+    client.set_access_control_enabled(&true);
+    let denied = match client.try_mint_initial(&stranger) {
+        Err(Ok(e)) => e,
+        _ => panic!("expected the allowlist to reject mint_initial"),
+    };
+    assert_eq!(
+        denied,
+        soroban_sdk::Error::from_contract_error(ContractError::AccessDenied as u32)
+    );
+    assert_eq!(client.claim_winnings(&stranger), 0);
+}
