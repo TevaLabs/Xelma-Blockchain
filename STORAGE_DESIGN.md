@@ -232,3 +232,14 @@ overrides the round pool totals to inject a simulated losing pool.
 | `bench_resolve_cleans_indexed_keys` | After resolution, all per-user keys + the participant list are removed. |
 | `bench_large_round_resolves_correctly` | 60-participant round resolves with correct payouts and full storage cleanup. |
 | `bench_precision_mode_indexed_keys` | Same indexed layout used for `PrecisionPosition` keys. |
+
+## Oracle Nonce Retention & Reclaim Policy
+
+- **Key & scope:** `DataKeyScoped::ConsumedOracleNonce(round_id, nonce)` (`bool`), namespaced by the monotonic `Round.round_id` and oracle payload `nonce` (see `PROTOCOL_SPEC.md` and `contracts/src/settlement.rs`).
+- **Lifetime & reclaim policy:** **Permanent / never-reclaim.** Consumed oracle nonces are **not** reclaimed or pruned by FIFO archive retention (`set_archive_retention` / `RecentArchivedRoundIds` pruning) or round cleanup. Operators must not manually delete or expire these entries to reclaim storage.
+- **Replay protection:** Re-submitting an already-consumed `(round_id, nonce)` pair is rejected with `ContractError::OracleNonceReused` (code 33 in `contracts/src/errors.rs`), preventing replay of previously attested oracle payloads.
+- **Relation to archive pruning:** Even after `ArchivedRound(round_id)` is pruned, `ConsumedOracleNonce(round_id, nonce)` remains intact so historical replay protection does not regress.
+- **Tests & references:**
+  - `contracts/src/tests/archive_retention.rs` (verifies archive FIFO pruning and retention bounds)
+  - `contracts/src/tests/security.rs` and `contracts/src/tests/adversarial/oracle.rs` (oracle payload / replay coverage)
+  - `PROTOCOL_SPEC.md` (round/nonce binding and invariant `I10-A`)
