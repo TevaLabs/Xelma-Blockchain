@@ -26,6 +26,15 @@ import { fileURLToPath } from 'node:url';
 const WASM_PATH = process.env['WASM_PATH'] ?? '';
 const hasWasm = WASM_PATH !== '' && existsSync(WASM_PATH);
 
+const WASM_SKIP_MESSAGE =
+  WASM_PATH === ''
+    ? 'WASM_PATH is not set; skipping WASM artifact tests. Set WASM_PATH=/path/to/xelma_contract.wasm or build with: cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked'
+    : `WASM_PATH "${WASM_PATH}" does not exist; skipping WASM artifact tests. Build xelma_contract.wasm or update WASM_PATH.`;
+
+if (!hasWasm) {
+  console.info(`[bindings-vitest] SKIP: ${WASM_SKIP_MESSAGE}`);
+}
+
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const BINDINGS_SRC = resolve(__dirname, '../src/index.ts');
 const PARITY_SCRIPT = resolve(__dirname, '../src/parity.js');
@@ -127,14 +136,7 @@ const EXPECTED_CONTRACT_METHODS = [
 
 // ── WASM artifact tests ───────────────────────────────────────────────────────
 
-describe('WASM artifact', () => {
-  it('WASM_PATH env var is set in CI', () => {
-    if (!hasWasm) {
-      console.warn('WASM_PATH not set — skipping (local dev)');
-      return;
-    }
-    expect(WASM_PATH).toBeTruthy();
-  });
+describe.skipIf(!hasWasm)('WASM artifact', () => {\n  it('WASM_PATH env var is set in CI', (ctx) => {\n    if (!hasWasm) ctx.skip(WASM_SKIP_MESSAGE);\n    expect(WASM_PATH).toBeTruthy();\n  });
 
   it('WASM file exists at WASM_PATH', () => {
     if (!hasWasm) return;
