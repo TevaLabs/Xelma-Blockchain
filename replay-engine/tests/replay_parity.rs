@@ -51,6 +51,70 @@ fn golden_void_dispute_live_equals_replay() {
     assert_live_matches_replay(&t, &replay).expect("parity");
 }
 
+/// Issue #962 — commits the FEE_MODEL.md unequal-pool worked example
+/// (Alice 700 Up, Bob 300 Down, price down, 10% FeeOnWinnings). The fee is
+/// 700 * 10% = 70 from the losing Up pool, and Bob's 300 principal is
+/// untouched: 300 + 700 - 70 = 930.
+#[test]
+fn golden_fee_on_winnings_unequal_pools_live_equals_replay() {
+    let t = load_fixture("updown_fee_on_winnings.json");
+    assert_eq!(t.fee_model, Some(1), "fixture must exercise FeeOnWinnings");
+    assert_eq!(t.fee_bps, Some(1_000));
+
+    let replay = replay_round(&t).expect("replay");
+    assert_eq!(replay.total_fee, 70, "FeeOnWinnings taxes 700 losing pool");
+    assert_eq!(replay.payouts[0].payout, 0, "Alice (Up) loses");
+    assert_eq!(
+        replay.payouts[1].payout, 930,
+        "Bob keeps 300 principal + 630 net down pool"
+    );
+    assert_live_matches_replay(&t, &replay).expect("parity");
+
+    // Conservation: winning Payout + losing stake == pot.
+    let paid: i128 = replay.payouts.iter().map(|p| p.payout).sum();
+    assert_eq!(paid + replay.total_fee, t.pool_up + t.pool_down);
+
+    // Hash stable across repeated derivations.
+    assert_eq!(
+        transcript_commitment_hex(&t).expect("hash a"),
+        transcript_commitment_hex(&t).expect("hash b"),
+    );
+}
+
+/// Issue #963 — early cash-out of Alice's 100 Up stake at a 5% penalty
+/// (cashout 95 + forfeit 5), followed by resolve with Bob 200 Up vs
+/// Charlie 300 Down (price down => Charlie wins the remaining 500 pot).
+/// Conservation: 95 + 5 + 0 + 500 == 600 original stakes.
+#[test]
+fn golden_cashout_early_then_resolve_live_equals_replay() {
+    let t = load_fixture("updown_cashout_early_resolve.json");
+    assert_eq!(t.cashouts.len(), 1);
+    assert_eq!(t.cashouts[0].index, 0);
+    assert_eq!(t.cashouts[0].penalty_bps, 500);
+
+    let replay = replay_round(&t).expect("replay");
+    assert_eq!(replay.archive_status, ArchiveStatus::Resolved);
+    assert_eq!(replay.total_fee, 5, "cash-out forfeit credited to treasury");
+    assert_eq!(replay.payouts[0].outcome, OutcomeKind::Refund);
+    assert_eq!(replay.payouts[0].payout, 95, "100 - 5% forfeit");
+    assert_eq!(replay.payouts[1].payout, 0, "Bob's Up stake loses");
+    assert_eq!(replay.payouts[2].payout, 500, "Charlie takes remaining pot");
+
+    let paid: i128 = replay.payouts.iter().map(|p| p.payout).sum();
+    let original_stakes: i128 = t.participants.iter().map(|p| p.amount).sum();
+    assert_eq!(paid + replay.total_fee, original_stakes);
+    assert_eq!(
+        replay.payouts[0].payout + replay.total_fee + replay.payouts[2].payout,
+        600
+    );
+
+    assert_live_matches_replay(&t, &replay).expect("parity");
+
+    // Verify replayed remaining pools: Up 300 - 100 = 200, Down 300.
+    let remaining_winning_pool = t.pool_down;
+    assert_eq!(remaining_winning_pool, 300);
+}
+
 #[test]
 fn replay_is_deterministic_for_golden_fixtures() {
     for name in [
@@ -58,6 +122,8 @@ fn replay_is_deterministic_for_golden_fixtures() {
         "updown_cancel.json",
         "precision_fallback_refund.json",
         "precision_void_dispute.json",
+        "updown_fee_on_winnings.json",
+        "updown_cashout_early_resolve.json",
     ] {
         let t = load_fixture(name);
         let a = replay_round(&t).expect("replay a");
@@ -83,6 +149,7 @@ fn updown_transcript(fee_bps: Option<u32>, fee_model: Option<u32>) -> RoundTrans
         fee_bps,
         fee_model,
         min_participants: None,
+        cashouts: vec![],
         participant_count: 2,
         oracle: OracleTranscript {
             price: 11_000,
@@ -184,6 +251,10 @@ fn transcripts_without_a_fee_model_default_to_fee_on_pot() {
         !json.contains("fee_model"),
         "an absent fee model must be omitted from the canonical JSON: {json}"
     );
+    assert!(
+        !json.contains("cashouts"),
+        "an empty cash-out list must be omitted from the canonical JSON: {json}"
+    );
     let with_model =
         serde_json::to_string(&updown_transcript(Some(1_000), Some(1))).expect("serialise");
     assert!(
@@ -246,6 +317,7 @@ fn arb_updown_transcript() -> impl Strategy<Value = RoundTranscript> {
                     fee_bps,
                     fee_model,
                     min_participants: None,
+                    cashouts: vec![],
                     participant_count: participants.len() as u32,
                     oracle: OracleTranscript {
                         price: final_price,
@@ -315,6 +387,7 @@ fn arb_precision_transcript() -> impl Strategy<Value = RoundTranscript> {
                 fee_bps: Some(100),
                 fee_model,
                 min_participants: None,
+                cashouts: vec![],
                 participant_count: participants.len() as u32,
                 oracle: OracleTranscript {
                     price: final_price,
@@ -363,6 +436,7 @@ proptest! {
             fee_bps: None,
             fee_model: None,
             min_participants: None,
+            cashouts: vec![],
             participant_count: 1,
             oracle: OracleTranscript {
                 price: 1_500_0000,

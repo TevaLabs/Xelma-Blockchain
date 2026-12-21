@@ -782,6 +782,64 @@ fn early_cashout_with_settlement_fee_conservation() {
     );
 }
 
+/// Issue #963 — Early cash-out followed by normal resolution of the remaining
+/// pool, mirroring `replay-engine/fixtures/updown_cashout_early_resolve.json`.
+/// Alice (100 Up) exits at a 5% penalty (95 cash-out + 5 forfeit), then the
+/// remaining 200 Up vs 300 Down resolves down so Charlie wins the 500 pot.
+/// Conservation: 95 + 5 + 0 + 500 == 600 original stakes.
+#[test]
+fn early_cashout_then_resolve_remaining_pool_conservation() {
+    let env = Env::default();
+    let (client, contract_id, _admin, _oracle) = setup_contract(&env);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let charlie = Address::generate(&env);
+    client.mint_initial(&alice);
+    client.mint_initial(&bob);
+    client.mint_initial(&charlie);
+
+    client.create_round(&1_000u128, &None);
+    client.place_bet(&alice, &100, &BetSide::Up);
+    client.place_bet(&bob, &200, &BetSide::Up);
+    client.place_bet(&charlie, &300, &BetSide::Down);
+
+    set_ec_bps_now(&env, &contract_id, 500); // 5% penalty
+
+    env.ledger().with_mut(|li| li.sequence_number = 7);
+    let alice_pending_before = client.get_pending_winnings(&alice);
+    let treasury_before = client.get_protocol_fee_treasury();
+    client.cash_out_early(&alice);
+
+    let alice_cashout = client.get_pending_winnings(&alice) - alice_pending_before;
+    let cashout_forfeit = client.get_protocol_fee_treasury() - treasury_before;
+    assert_eq!(alice_cashout, 95);
+    assert_eq!(cashout_forfeit, 5);
+
+    let round = client.get_active_round().unwrap();
+    assert_eq!(round.pool_up, 200, "full 100 stake removed from Up pool");
+    assert_eq!(round.pool_down, 300);
+
+    env.ledger().with_mut(|li| li.sequence_number = 12);
+    let bob_pending_before = client.get_pending_winnings(&bob);
+    let charlie_pending_before = client.get_pending_winnings(&charlie);
+    let treasury_before_resolve = client.get_protocol_fee_treasury();
+    resolve_at(&env, &client, &contract_id, 900u128); // price down
+
+    let bob_pay = client.get_pending_winnings(&bob) - bob_pending_before;
+    let charlie_pay = client.get_pending_winnings(&charlie) - charlie_pending_before;
+    let resolve_fee = client.get_protocol_fee_treasury() - treasury_before_resolve;
+
+    assert_eq!(bob_pay, 0);
+    assert_eq!(charlie_pay, 500);
+    assert_eq!(resolve_fee, 0);
+    assert_eq!(
+        alice_cashout + cashout_forfeit + bob_pay + charlie_pay + resolve_fee,
+        600,
+        "cash-out + forfeit + remaining payouts conserve all original stakes"
+    );
+}
+
 /// Row 19 — Full refund on zero forfeit (stake too small relative to bps).
 #[test]
 fn early_cashout_zero_forfeit_full_refund() {

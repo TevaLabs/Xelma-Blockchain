@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "round_id": 1005,
+  "mode": "updown",
+  "terminal": "resolve",
+  "price_start": 10000000,
+  "final_price": 9000000,
+  "pool_up": 700,
+  "pool_down": 300,
+  "fee_bps": 1000,
+  "fee_model": 1,
+  "min_participants": null,
+  "participant_count": 2,
+  "oracle": {
+    "price": 9000000,
+    "timestamp": 1700000400,
+    "round_id": 1005,
+    "nonce": 1
+  },
+  "participants": [
+    {
+      "index": 0,
+      "amount": 700,
+      "side_up": true,
+      "revealed": true,
+      "predicted_price": 0
+    },
+    {
+      "index": 1,
+      "amount": 300,
+      "side_up": false,
+      "revealed": true,
+      "predicted_price": 0
+    }
+  ],
+  "expected": {
+    "archive_status": "resolved",
+    "total_fee": 70,
+    "payouts": [
+      { "index": 0, "payout": 0, "outcome": "loss" },
+      { "index": 1, "payout": 930, "outcome": "win" }
+    ]
+  }
+}

@@ -64,6 +64,7 @@ sent back for detail before they are picked up.
 1. Fork and clone the repository.
 2. Install Rust and Node.js dependencies.
 3. Run local validation before opening a PR:
+   - `bash scripts/check_math_common_sync.sh` (contract/replay shared arithmetic must stay byte-identical)
    - `cargo test --workspace`
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo fmt --all -- --check`

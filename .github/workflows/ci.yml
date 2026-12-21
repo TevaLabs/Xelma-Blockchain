@@ -41,6 +41,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Check math_common.rs sync between contract and replay-engine (Issue #964)
+        run: bash scripts/check_math_common_sync.sh
+
       - name: Run cargo test
         run: cargo test --workspace --verbose --locked
 

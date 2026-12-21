@@ -19,6 +19,7 @@ pub use fee_incidence::FeeIncidence;
 pub use hash::transcript_commitment_hex;
 pub use transcript::{
     ArchiveStatus, CommitRevealRecord, ExpectedOutcome, ExpectedPayout, OracleTranscript,
-    OutcomeKind, RoundTranscript, TerminalAction, TranscriptError, TranscriptMode,
-    TranscriptParticipant, TRANSCRIPT_SCHEMA_VERSION,
+    OutcomeKind, RoundTranscript, TerminalAction, TranscriptCashout, TranscriptError,
+    TranscriptMode, TranscriptParticipant, MIN_SUPPORTED_TRANSCRIPT_SCHEMA_VERSION,
+    TRANSCRIPT_SCHEMA_VERSION,
 };
