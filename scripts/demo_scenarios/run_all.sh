@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run_all.sh — One-command runner for all three demo scenarios.
+# run_all.sh — One-command runner for all demo scenarios.
 #
 # Builds the contract once, starts a single network container, and runs each
 # scenario against the same ephemeral deployment. Every scenario is isolated
@@ -14,6 +14,9 @@
 #   SKIP_NETWORK_START   If "1", assume a `local` network container is already
 #                        running (default: 0).
 #   KEEP_NETWORK         If "1", leave the container running after exit (default: 0).
+#   STELLAR_LOCAL_LIMITS Value passed to `stellar container start local --limits`
+#                        (default: unlimited; the compiled contract exceeds the
+#                        quickstart image's 128 KiB cap).
 #   WASM_PATH            Path to the compiled contract WASM (default: auto-build).
 #
 # Exit codes:
@@ -28,7 +31,8 @@ START_TS="$(date +%s)"
 
 echo "══════════════════════════════════════════════════════════════════"
 echo "  Xelma Demo Scenario Pack"
-echo "  4 scenarios: Up-Win, Down-Win, Precision-Tie, Multi-Feed-Quorum"
+echo "  5 scenarios: Up-Win, Down-Win, Precision-Tie, Multi-Feed-Quorum,"
+echo "               ClaimsOnly-Drill"
 echo "  Started: $(date -d @"$START_TS" 2>/dev/null || date -r "$START_TS")"
 echo "══════════════════════════════════════════════════════════════════"
 echo ""
@@ -49,7 +53,7 @@ echo ""
 # ── Start shared network container ──────────────────────────────────────────
 if [[ "${SKIP_NETWORK_START:-0}" != "1" ]]; then
   echo "[network] Starting local Soroban network container..."
-  stellar container start local
+  stellar container start local --limits "${STELLAR_LOCAL_LIMITS:-unlimited}"
   echo "[network] Waiting for RPC health..."
   sleep 15
   ready=0
@@ -119,10 +123,11 @@ run_scenario() {
 }
 
 # Run all scenarios sequentially (each uses a fresh deployment)
-run_scenario "$SCRIPT_DIR/scenario_up_win.sh"        "Up-Win"
-run_scenario "$SCRIPT_DIR/scenario_down_win.sh"      "Down-Win"
-run_scenario "$SCRIPT_DIR/scenario_precision_tie.sh" "Precision-Tie"
-run_scenario "$SCRIPT_DIR/scenario_multi_feed.sh"    "Multi-Feed-Quorum"
+run_scenario "$SCRIPT_DIR/scenario_up_win.sh"            "Up-Win"
+run_scenario "$SCRIPT_DIR/scenario_down_win.sh"          "Down-Win"
+run_scenario "$SCRIPT_DIR/scenario_precision_tie.sh"     "Precision-Tie"
+run_scenario "$SCRIPT_DIR/scenario_multi_feed.sh"        "Multi-Feed-Quorum"
+run_scenario "$SCRIPT_DIR/scenario_claims_only_drill.sh" "ClaimsOnly-Drill"
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 END_TS="$(date +%s)"

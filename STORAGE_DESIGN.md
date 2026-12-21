@@ -156,6 +156,38 @@ the contract no longer knows which users participated).  However,
 the `ArchivedRound` key first — it returns `None` for pruned rounds regardless
 of whether a `UserRoundOutcome` record still exists.
 
+## Pending outcome staging (dispute window)
+
+When the admin configures a non-zero dispute window
+(`set_dispute_ledgers(n)`, `n > 0`), `resolve_round` does **not** settle the
+round immediately. Instead it stages the round's settlement — the **pending
+outcome** — under the per-round persistent key
+`DataKeyScoped::PendingOutcome(round_id)`, removes `ActiveRound`, and emits
+`("round", "pending")`. Participants keep their `Position` /
+`PrecisionPosition` keys and the `RoundParticipants` index until the window
+closes, so they can be refunded by `void_round` or paid by `finalize_round`.
+
+| Phase | Helper (`contracts/src/storage.rs`) | Storage effect |
+|---|---|---|
+| Write (resolve) | `write_pending_outcome` | Stores the `PendingOutcome` under `PendingOutcome(round_id)` and bumps the key to `TTL_BUMP_AMOUNT` (518 400 ledgers). |
+| Read (void/finalize) | `read_pending_outcome` | Bumps `PendingOutcome(round_id)` to `TTL_BUMP_AMOUNT` whenever its remaining TTL falls below `TTL_BUMP_THRESHOLD` (17 280 ledgers). |
+| Terminal (void/finalize) | `remove_pending_outcome` | Removes the round's `PendingOutcome(round_id)` key. |
+
+Both terminal paths also clear the round-scoped keys through
+`_clear_dispute_round_storage` (positions, commitments, participant list, and
+legacy position maps).
+
+### Test coverage
+
+| Test (`contracts/src/tests/ttl_tests.rs`) | What it verifies |
+|---|---|
+| `test_pending_outcome_ttl_extended_on_write` | The pending outcome is present after `resolve_round` and its TTL is at least `TTL_BUMP_AMOUNT`. |
+| `test_pending_outcome_ttl_extended_on_read` | A read after TTL decay refreshes the key back to `TTL_BUMP_AMOUNT`. |
+| `test_pending_outcome_read_preserves_bumped_ttl` | A read of a fresh key does not shorten its TTL. |
+| `test_pending_outcome_persists_through_dispute_window` | Mid-window the pending outcome and participant list are still present; `finalize_round` at the deadline removes the outcome. |
+| `test_pending_outcome_removed_after_void` | `void_round` removes the pending outcome and participant list. |
+| `test_pending_outcome_removed_after_finalize` | `finalize_round` removes the pending outcome and participant list. |
+
 ## Resolution iteration
 
 Resolution still has to iterate every participant — there is no way around

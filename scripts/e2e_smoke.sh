@@ -257,7 +257,7 @@ PAYLOAD=$(jq -nc \
   --argjson round_id "$ROUND_START_LEDGER" \
   --arg network_id "$NETWORK_ID_HEX" \
   --arg contract_addr "$CONTRACT_ID" \
-  '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: 1, network_id: $network_id, contract_addr: $contract_addr, confidence: null}')
+  '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: 1, network_id: $network_id, contract_addr: $contract_addr, confidence: null, attestation: null}')
 echo "oracle payload: $PAYLOAD"
 
 RESOLVE_OUT="$(invoke "$ORACLE_ID" resolve_round --payload "$PAYLOAD")"

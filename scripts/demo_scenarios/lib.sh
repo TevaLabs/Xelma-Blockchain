@@ -133,6 +133,77 @@ assert_round_phase_eq() {
   fi
 }
 
+assert_runtime_mode_eq() {
+  local expected="$1" label="${2:-}"
+  local mode
+  mode="$(read_only "$ADMIN_ID" get_runtime_mode | tr -d '"')"
+  if [[ "$mode" == "$expected" ]]; then
+    ok "runtime_mode=$mode == $expected ${label:+($label)}"
+  else
+    fail "runtime_mode=$mode != $expected ${label:+($label)}"
+  fi
+}
+
+assert_protocol_status_eq() {
+  local expected="$1" label="${2:-}"
+  local expected_code
+  case "$expected" in
+    Active) expected_code=0 ;;
+    Paused) expected_code=1 ;;
+    ClaimsOnly) expected_code=2 ;;
+    *) expected_code="$expected" ;;
+  esac
+  local status
+  status="$(read_only "$ADMIN_ID" get_protocol_status | tr -d '"')"
+  if [[ "$status" == "$expected_code" || "$status" == "$expected" ]]; then
+    ok "protocol_status=$status ($expected) ${label:+($label)}"
+  else
+    fail "protocol_status=$status != $expected ${label:+($label)}"
+  fi
+}
+
+assert_not_paused() {
+  local label="${1:-}"
+  local paused
+  paused="$(read_only "$ADMIN_ID" get_protocol_health | jq -r '.paused')"
+  if [[ "$paused" == "false" ]]; then
+    ok "health.paused=false ${label:+($label)}"
+  else
+    fail "expected health.paused=false, got $paused ${label:+($label)}"
+  fi
+}
+
+assert_health_status_code_eq() {
+  local expected="$1" label="${2:-}"
+  local code
+  code="$(read_only "$ADMIN_ID" get_protocol_health | jq -r '.status_code')"
+  if [[ "$code" == "$expected" ]]; then
+    ok "health.status_code=$code == $expected ${label:+($label)}"
+  else
+    fail "health.status_code=$code != $expected ${label:+($label)}"
+  fi
+}
+
+# Asserts that an invoke call fails and its output matches an extended regex.
+# Usage: assert_invoke_fails '<regex>' <source-id> <contract-fn> [args...]
+assert_invoke_fails() {
+  local expected="$1" source="$2"; shift 2
+  local out code
+  set +e
+  out="$(stellar contract invoke \
+    --id "$CONTRACT_ID" --source "$source" --network "$NETWORK" -- "$@" 2>&1)"
+  code=$?
+  set -e
+  echo "$out" | sed 's/^/    /'
+  if [[ $code -eq 0 ]]; then
+    fail "expected call to fail but it succeeded: $*"
+  elif echo "$out" | grep -qE "$expected"; then
+    ok "call rejected with /$expected/ (exit $code)"
+  else
+    fail "call failed (exit $code) but output did not match /$expected/"
+  fi
+}
+
 assert_no_active_round() {
   local out
   out="$(read_only "$ALICE_ID" get_active_round | tr -d '\n')"
@@ -163,12 +234,25 @@ preflight() {
 start_network() {
   if [[ "$SKIP_NETWORK_START" != "1" ]]; then
     step "Starting local Soroban network"
-    stellar container start "$NETWORK"
+    local -a container_args=()
+    if [[ "$NETWORK" == "local" ]]; then
+      # The compiled contract exceeds the quickstart image's default 128 KiB
+      # contract cap, so raise the local resource limits. Override with
+      # STELLAR_LOCAL_LIMITS (e.g. "default") when a different cap is desired.
+      container_args+=(--limits "${STELLAR_LOCAL_LIMITS:-unlimited}")
+    fi
+    stellar container start "$NETWORK" "${container_args[@]}"
     sleep 15
     local ready=0
+    local streak=0
     for _ in $(seq 1 60); do
       if stellar network health --network "$NETWORK" >/dev/null 2>&1; then
-        ready=1; break
+        streak=$((streak + 1))
+        if [[ $streak -ge 3 ]]; then
+          ready=1; break
+        fi
+      else
+        streak=0
       fi
       sleep 2
     done
@@ -182,7 +266,21 @@ start_network() {
 create_identities() {
   step "Generating identities"
   for id in "$ADMIN_ID" "$ORACLE_ID" "$ALICE_ID" "$BOB_ID"; do
-    stellar keys generate "$id" --network "$NETWORK" --fund --overwrite
+    stellar keys generate "$id" --network "$NETWORK" --overwrite
+    # The RPC can report healthy before friendbot is ready, so retry funding
+    # instead of trusting the generate --fund attempt.
+    local funded=0
+    for _ in $(seq 1 30); do
+      if stellar keys fund "$id" --network "$NETWORK" >/dev/null 2>&1; then
+        funded=1
+        break
+      fi
+      sleep 2
+    done
+    if [[ "$funded" != "1" ]]; then
+      echo "ERROR: could not fund identity $id"
+      exit 1
+    fi
   done
   ADMIN_ADDR="$(stellar keys address "$ADMIN_ID")"
   ORACLE_ADDR="$(stellar keys address "$ORACLE_ID")"
@@ -252,9 +350,10 @@ resolve_with_oracle() {
     --arg price "$final_price" \
     --argjson timestamp "$ts" \
     --argjson round_id "$round_start_ledger" \
+    --argjson nonce "$nonce" \
     --arg network_id "$NETWORK_ID_HEX" \
     --arg contract_addr "$CONTRACT_ID" \
-    '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: $nonce, network_id: $network_id, contract_addr: $contract_addr, confidence: null}')"
+    '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: $nonce, network_id: $network_id, contract_addr: $contract_addr, confidence: null, attestation: null}')"
   echo "oracle payload: $payload"
   invoke "$ORACLE_ID" resolve_round --payload "$payload"
 }
@@ -282,6 +381,20 @@ cleanup() {
   if [[ $exit_code -ne 0 ]]; then
     echo ""
     echo "❌ $SCENARIO_NAME FAILED (exit $exit_code)."
+  fi
+
+  # Opt-in safety net for incident drills: restore Normal mode (0) before the
+  # identities are removed so a failed intermediate step never leaves the
+  # deployment stuck in ClaimsOnly/FullyPaused.
+  if [[ "${RESTORE_NORMAL_ON_EXIT:-0}" == "1" \
+        && "${NORMAL_MODE_RESTORED:-0}" != "1" \
+        && -n "${CONTRACT_ID:-}" ]]; then
+    echo "Restoring Normal runtime mode (0)..."
+    if invoke "$ADMIN_ID" set_runtime_mode --mode 0 >/dev/null 2>&1; then
+      echo "  ✓ runtime mode restored to Normal"
+    else
+      echo "  ⚠ could not restore Normal runtime mode"
+    fi
   fi
 
   for id in "$ADMIN_ID" "$ORACLE_ID" "$ALICE_ID" "$BOB_ID"; do

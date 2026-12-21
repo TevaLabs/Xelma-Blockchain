@@ -136,6 +136,49 @@ To run all tests in the workspace:
 cargo test --all-targets
 ```
 
+### Live Local-RPC Drill: `ClaimsOnly-Drill`
+
+The unit drill above runs in-process via `soroban_sdk::testutils`. For a
+copy-pasteable end-to-end drill against a **real local Soroban RPC**, use
+`scripts/demo_scenarios/scenario_claims_only_drill.sh`. It deploys the actual
+compiled WASM and walks the same incident sequence described in this runbook:
+
+1. Create an Up/Down round and place bets in `Normal` mode (0).
+2. Enter `ClaimsOnly` with `set_runtime_mode(1)`.
+3. Assert `get_runtime_mode() == 1`, `get_protocol_status() == ClaimsOnly`,
+   `get_protocol_health().status_code == 6` (`CLAIMS_ONLY`), and
+   `health.paused == false` (see [`STATUS_CODES.md`](./STATUS_CODES.md)).
+4. Assert `place_bet` is rejected with `ContractPaused` (`#22`).
+5. Resolve the in-flight round and claim winnings **while still in
+   `ClaimsOnly`**, proving in-flight settlement and claims stay available.
+6. Restore `Normal` mode with `set_runtime_mode(0)` and verify trading works
+   again. If any intermediate step fails, the scenario's cleanup trap restores
+   `Normal` mode before the deployment is torn down.
+
+Run it standalone (starts its own local network container):
+
+```bash
+./scripts/demo_scenarios/scenario_claims_only_drill.sh
+```
+
+Or run it as part of the whole demo pack (builds once, shares one network):
+
+```bash
+./scripts/demo_scenarios/run_all.sh
+```
+
+Useful environment variables:
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SKIP_NETWORK_START` | `0` | Set to `1` when a `local` network container is already running. Start it with `stellar container start local --limits unlimited` so the contract fits the network cap. |
+| `KEEP_NETWORK` | `0` | Set to `1` to leave the container running after the drill. |
+| `STELLAR_LOCAL_LIMITS` | `unlimited` | Passed to `stellar container start local --limits`. The compiled contract exceeds the quickstart image's default 128 KiB cap, so the demo raises it. |
+| `WASM_PATH` | `target/wasm32v1-none/release/xelma_contract.wasm` | Path to the compiled contract WASM. |
+
+The drill exits `0` only when every assertion passes; any failed assertion or
+rejected transaction makes the script exit `1`.
+
 ---
 
 ## 4. Operator Emergency Checklist

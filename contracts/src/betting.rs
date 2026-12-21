@@ -171,11 +171,10 @@ pub fn create_round(env: Env, start_price: u128, mode: Option<u32>) -> Result<()
     // be settled unambiguously at all, so it is refused at creation instead.
     // Retry once the ledger has advanced.
     let start_ledger = env.ledger().sequence();
-    if env
-        .storage()
-        .persistent()
-        .has(&DataKeyScoped::RoundStartLedger(start_ledger))
-    {
+    let last_start_key = DataKeyScoped::LastRoundStartLedger;
+    _extend_persistent_ttl(&env, &last_start_key);
+    let last_start_ledger: Option<u32> = env.storage().persistent().get(&last_start_key);
+    if last_start_ledger == Some(start_ledger) {
         _emit_action_rejected(
             &env,
             &admin,
@@ -226,10 +225,11 @@ pub fn create_round(env: Env, start_price: u128, mode: Option<u32>) -> Result<()
         .set(&DataKeyCore::ActiveRound, &round);
     _extend_persistent_ttl(&env, &DataKeyCore::ActiveRound);
 
-    // Claim this ledger sequence for this round, so no later round can reuse it.
-    let start_ledger_key = DataKeyScoped::RoundStartLedger(start_ledger);
-    env.storage().persistent().set(&start_ledger_key, &round_id);
-    _extend_persistent_ttl(&env, &start_ledger_key);
+    // Remember this ledger sequence so a replacement round cannot reuse it.
+    env.storage()
+        .persistent()
+        .set(&DataKeyScoped::LastRoundStartLedger, &start_ledger);
+    _extend_persistent_ttl(&env, &DataKeyScoped::LastRoundStartLedger);
 
     #[allow(deprecated)]
     env.events().publish(
