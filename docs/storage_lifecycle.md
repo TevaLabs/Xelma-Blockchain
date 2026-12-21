@@ -75,6 +75,34 @@ TTL bumps are integrated into the following paths in `contracts/src/contract.rs`
 4. **Oracle Interaction Paths:**
    - **`update_oracle_heartbeat` / `is_oracle_live`:** Bumps `OracleHeartbeat` and `OracleStaleThreshold`.
 
+### Dispute-window pending outcomes
+
+When `DisputeLedgers > 0`, `resolve_round` stages the settlement instead of
+paying out immediately. The staged per-round settlement (the **pending
+outcome**) lives under the persistent `DataKeyScoped::PendingOutcome(round_id)`
+key, and `ActiveRound` is removed. `void_round` and `finalize_round` consume
+the staged entry.
+
+- **Write:** `write_pending_outcome` stores the outcome under
+  `PendingOutcome(round_id)` and extends the key to `TTL_BUMP_AMOUNT`.
+- **Read:** `read_pending_outcome` extends the key whenever its remaining TTL
+  drops below `TTL_BUMP_THRESHOLD`, so a staged outcome stays live for the
+  entire dispute window.
+- **Terminal cleanup:** `remove_pending_outcome` deletes the
+  `PendingOutcome(round_id)` key. Both `void_round` and `finalize_round` call
+  it after clearing the round-scoped position and participant keys.
+
+Verified by `contracts/src/tests/ttl_tests.rs`:
+
+| Test | What it verifies |
+|---|---|
+| `test_pending_outcome_ttl_extended_on_write` | `resolve_round` writes the pending outcome and bumps its TTL to `TTL_BUMP_AMOUNT`. |
+| `test_pending_outcome_ttl_extended_on_read` | A read refreshes a decayed pending outcome TTL back to `TTL_BUMP_AMOUNT`. |
+| `test_pending_outcome_read_preserves_bumped_ttl` | A read never shortens an already-bumped TTL. |
+| `test_pending_outcome_persists_through_dispute_window` | The key and the round's participant list remain present mid-window and the outcome finalizes at the deadline. |
+| `test_pending_outcome_removed_after_void` | `void_round` removes the pending outcome and participant list. |
+| `test_pending_outcome_removed_after_finalize` | `finalize_round` removes the pending outcome and participant list. |
+
 ---
 
 ## 4. Developer Guidelines

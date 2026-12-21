@@ -2,7 +2,7 @@
 //! Type definitions for the XLM Price Prediction Market.
 
 use crate::fee_incidence::FeeIncidence;
-use soroban_sdk::{contracttype, Address, BytesN, Symbol, Val, Vec};
+use soroban_sdk::{contracttype, Address, BytesN, Symbol, Vec};
 
 /// Round mode for prediction type
 #[contracttype]
@@ -223,14 +223,20 @@ pub enum DataKeyScoped {
     Denylisted(Address),
     /// Stored governance proposal record (Issue #272).
     GovProposal(u64),
-    /// Records which round claimed a given ledger sequence as its
-    /// `start_ledger`: start_ledger -> round_id.
+    /// Legacy marker recording which round claimed a given ledger sequence.
     ///
-    /// Oracle payloads bind to `Round.start_ledger` (see `OraclePayload.round_id`),
-    /// which is not unique on its own: a round can be cancelled and replaced
-    /// within a single ledger. This marker lets settlement reject a payload whose
-    /// `start_ledger` resolves to a different round than the active one.
+    /// Superseded by [`DataKeyScoped::LastRoundStartLedger`]: a ledger-dependent
+    /// key cannot be simulated reliably because the transaction executes on the
+    /// ledger after the simulation snapshot, so the footprint would miss the
+    /// key. Retained for storage-layout compatibility; no longer written.
     RoundStartLedger(u32),
+    /// Most recent ledger sequence used as a round's `start_ledger`.
+    ///
+    /// Rejects creating a replacement round in the same ledger as the previous
+    /// round. Because ledger sequences only move forward, remembering the last
+    /// value is equivalent to tracking every historical marker, and the key is
+    /// stable across simulation and execution.
+    LastRoundStartLedger,
 }
 
 /// Fee incidence model (Issue #268).
@@ -338,6 +344,9 @@ pub enum OneSidedPolicy {
     CarryForward = 2,
 }
 
+/// Alias retained for tests and external consumers that refer to the
+/// one-sided policy as `Policy`.
+#[allow(dead_code)]
 pub type Policy = OneSidedPolicy;
 
 /// Payout policy for Precision mode (on-chain config).
@@ -459,7 +468,7 @@ pub struct OraclePayload {
     /// `DataKeyScoped::ConsumedOracleNonce`.
     ///
     /// `create_round` guarantees a ledger sequence backs at most one round
-    /// (`DataKeyScoped::RoundStartLedger` / `RoundStartLedgerReused`), so this
+    /// (`DataKeyScoped::LastRoundStartLedger` / `RoundStartLedgerReused`), so this
     /// value identifies a single round unambiguously. See `PROTOCOL_SPEC.md`
     /// invariant I10.
     pub round_id: u32,

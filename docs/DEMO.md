@@ -1,8 +1,8 @@
 # Demo Scenario Pack — Xelma Protocol
 
-A scripted, reproducible demo of the three core prediction-market outcomes,
-designed for judges, reviewers, and operators who need fast proof of
-correctness.
+A scripted, reproducible demo of the core prediction-market outcomes and the
+emergency incident drill, designed for judges, reviewers, and operators who
+need fast proof of correctness.
 
 ## Scenarios
 
@@ -11,17 +11,21 @@ correctness.
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Multi-Feed-Quorum** | Up/Down (mode 0) | Rises, 3-feed median | UP bettors win after outlier rejection |
+| 5 | **ClaimsOnly-Drill** | Up/Down (mode 0) | Rises, but bets blocked | Emergency drill: bets rejected, claims still allowed |
 
 ## Quick Start
 
 ```bash
-# One command — builds WASM, starts local network, runs all 3 scenarios
+# One command — builds WASM, starts local network, runs every scenario
 ./scripts/demo_scenarios/run_all.sh
 
 # Run a single scenario
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_multi_feed.sh
+./scripts/demo_scenarios/scenario_claims_only_drill.sh
 ```
 
 ## Prerequisites
@@ -38,6 +42,24 @@ stellar --version
 docker info >/dev/null && echo "Docker OK"
 jq --version
 ```
+
+### Local network limits
+
+The compiled contract is larger than the quickstart image's default 128 KiB
+contract cap. `lib.sh` starts the local network with `--limits unlimited` so
+the demo can deploy it. If you start the network yourself, do the same:
+
+```bash
+stellar container start local --limits unlimited
+SKIP_NETWORK_START=1 ./scripts/demo_scenarios/run_all.sh
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `STELLAR_LOCAL_LIMITS` | `unlimited` | Value passed to `stellar container start local --limits`. |
+| `SKIP_NETWORK_START` | `0` | Reuse an already-running `local` container. |
+| `KEEP_NETWORK` | `0` | Leave the container running after a scenario finishes. |
+| `WASM_PATH` | `target/wasm32v1-none/release/xelma_contract.wasm` | Override the compiled contract path. |
 
 ## What Each Scenario Asserts
 
@@ -85,6 +107,22 @@ even split). First winner (by address sort order) gets dust if any.
 - Both users have `pending_winnings > 0`
 - Combined payout == total pot (800 vXLM) — fee disabled by default
 - Pool stats report `precision_participant_count >= 2`
+
+### ClaimsOnly-Drill (`scenario_claims_only_drill.sh`)
+
+**Setup**: Alice bets 500 vXLM **UP**, Bob bets 300 vXLM **DOWN** in `Normal`
+mode, then the admin enters `ClaimsOnly` with `set_runtime_mode(1)`.
+
+**Assertions**:
+- `get_runtime_mode()` is `0` before the drill and `1` while `ClaimsOnly`.
+- `get_protocol_status()` is `Active` before the incident and `ClaimsOnly`
+  during it; `get_protocol_health().status_code` is `6` (`CLAIMS_ONLY`) and
+  `health.paused == false`.
+- `place_bet` is rejected with `ContractPaused` (`#22`) while `ClaimsOnly`.
+- The in-flight round still resolves and Alice can claim winnings while
+  `ClaimsOnly`; her pending balance clears and her balance grows.
+- `set_runtime_mode(0)` restores `Normal` mode, and a fresh round accepts bets
+  again. The cleanup trap also restores `Normal` mode if a step fails.
 
 ## Troubleshooting
 
