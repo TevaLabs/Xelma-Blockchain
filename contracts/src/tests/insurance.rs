@@ -564,3 +564,22 @@ fn no_coverage_when_bps_zero() {
         "fund should not change when coverage_bps is 0"
     );
 }
+/// Direct admin withdrawal must be rejected with GovUnauthorized (83) once a governance approver is set.
+#[test]
+fn direct_withdraw_blocked_when_gov_approver_set() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let (client, contract_id, admin, _oracle) = setup_contract(&env);
+    let approver = Address::generate(&env);
+    let recipient = Address::generate(&env);
+
+    client.set_gov_approver(&approver);
+    env.as_contract(&contract_id, || {
+        let key = soroban_sdk::Symbol::new(&env, "InsFundBal");
+        env.storage().persistent().set(&key, &5_000i128);
+    });
+
+    let res = client.try_withdraw_insurance_fund(&recipient, &1_000);
+    assert!(res.is_err(), "direct admin withdraw must fail when approver is set");
+    assert_eq!(client.get_insurance_fund_balance(), 5_000);
+}

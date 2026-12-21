@@ -586,3 +586,13 @@ fn test_amendment_unknown_id() {
     assert_eq!(err_code(client.try_veto_amendment(&approver, &42)), 80);
     assert_eq!(err_code(client.try_activate_amendment(&admin, &42)), 80);
 }
+#[test]
+fn test_gov_approver_blocks_direct_insurance_withdraw_and_preserves_balance() {
+    let (env, client, _admin, approver, _oracle, recipient) = setup_governance_env();
+    client.set_gov_approver(&approver);
+
+    let res = client.try_withdraw_insurance_fund(&recipient, &500);
+    assert!(res.is_err(), "expected GovUnauthorized when approver is configured");
+    assert_eq!(err_code(res), 83);
+    assert_eq!(client.get_insurance_fund_balance(), 0);
+}

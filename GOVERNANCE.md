@@ -79,3 +79,7 @@ Events are documented in [docs/EVENT_SCHEMA.md](docs/EVENT_SCHEMA.md)
 ```bash
 cargo test --package xelma-contract --lib tests::governance -- --nocapture
 ```
+### Insurance fund withdrawals (WithdrawInsuranceFund)
+
+- When a governance approver is configured (set_gov_approver), direct calls to withdraw_insurance_fund are rejected with GovUnauthorized (code 83).
+- Withdrawals must go through the dual-approval proposal pipeline (propose_gov_action -> pprove_gov_proposal -> execute_gov_proposal), preserving InsFundBal solvency and emitting ("ins", "withdraw") with (recipient, amount, new_fund_balance).
