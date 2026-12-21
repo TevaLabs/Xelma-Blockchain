@@ -23,18 +23,14 @@ extern crate std;
 
 use std::env;
 use std::format;
-use std::string::ToString;
-use std::vec;
-use std::vec::Vec;
-use proptest::prelude::*;
-use proptest::strategy::ValueTree;
-use proptest::test_runner::{Config, RngSeed, TestRunner};
-use std::env;
-use std::format;
 use std::string::{String, ToString};
 // `prop_oneof!` expands to `vec![...]`, which a `no_std` crate must import.
 use std::vec;
 use std::vec::Vec;
+
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::{Config, RngSeed, TestRunner};
 
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{Address, Env};

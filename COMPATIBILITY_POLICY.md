@@ -123,6 +123,24 @@ changed. Virtual-balance deployments behave exactly as before.
 
 ---
 
+### Replay transcript schema v2: optional early cash-outs (#963)
+
+**Classification:** MINOR (offline tooling, additive and backward compatible).
+`RoundTranscript` schema version 2 adds the optional `cashouts` array
+(`{ index, penalty_bps }`) so offline audit replays can model
+`cash_out_early` actions before settlement. The field uses
+`skip_serializing_if = "Vec::is_empty"`, so schema v1 transcripts and any
+transcript without cash-outs serialize and hash byte-for-byte identically to
+before; `TRANSCRIPT_SCHEMA_VERSION` is bumped to `2`, and the replay engine
+continues to accept schema v1. No contract ABI, storage key, event payload,
+or `ContractError` variant changes.
+
+**Migration:** None required. Regenerate only transcripts that need to record
+early cash-outs with `schema_version: 2`; existing v1 golden transcripts stay
+valid and keep their SHA-256 commitments.
+
+---
+
 ## Maintainer Notes
 
 - The canonical ABI surface is the set of `pub fn` items in `contracts/src/contract.rs`.

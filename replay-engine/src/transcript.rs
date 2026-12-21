@@ -4,7 +4,13 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Current transcript schema version. Bump when breaking fields or ordering rules change.
-pub const TRANSCRIPT_SCHEMA_VERSION: u32 = 1;
+///
+/// v1 transcripts remain readable; v2 adds the optional `cashouts` array used
+/// by early cash-out round replays (Issue #963).
+pub const TRANSCRIPT_SCHEMA_VERSION: u32 = 2;
+
+/// Oldest transcript schema version this crate can still replay.
+pub const MIN_SUPPORTED_TRANSCRIPT_SCHEMA_VERSION: u32 = 1;
 
 fn serialize_u128<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&value.to_string())
@@ -130,6 +136,21 @@ pub struct ExpectedPayout {
     pub outcome: OutcomeKind,
 }
 
+/// One early cash-out action recorded on an UpDown round before settlement.
+///
+/// The replay derives the forfeit and cash-out payout from the participant's
+/// stake with the same `forfeit = stake * penalty_bps / 10_000` formula used
+/// by `cash_out_early`, deducts the full stake from that side's pool, and
+/// removes the participant from the active settlement set. `penalty_bps` is
+/// the configured `EarlyCashoutBps` active when the action ran.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TranscriptCashout {
+    /// Participant index in `participants` (must be unique among cash-outs).
+    pub index: usize,
+    /// Penalty rate in basis points, matching `EarlyCashoutBps`.
+    pub penalty_bps: u32,
+}
+
 /// Full round input transcript: bets, commits/reveals, oracle payload, terminal path.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RoundTranscript {
@@ -155,6 +176,12 @@ pub struct RoundTranscript {
     pub fee_model: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_participants: Option<u32>,
+    /// Early cash-out actions in execution order (schema v2).
+    ///
+    /// Omitted when empty so transcripts recorded before schema v2 keep
+    /// serialising — and hashing — byte-for-byte identically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cashouts: Vec<TranscriptCashout>,
     pub participant_count: u32,
     pub oracle: OracleTranscript,
     /// Must be sorted by ascending `index` (canonical ordering rule).
@@ -164,7 +191,9 @@ pub struct RoundTranscript {
 
 impl RoundTranscript {
     pub fn validate_schema(&self) -> Result<(), TranscriptError> {
-        if self.schema_version != TRANSCRIPT_SCHEMA_VERSION {
+        if self.schema_version < MIN_SUPPORTED_TRANSCRIPT_SCHEMA_VERSION
+            || self.schema_version > TRANSCRIPT_SCHEMA_VERSION
+        {
             return Err(TranscriptError::UnsupportedSchema(self.schema_version));
         }
         if self.participants.is_empty() {
@@ -183,6 +212,28 @@ impl RoundTranscript {
                 declared: self.participant_count,
                 actual: self.participants.len() as u32,
             });
+        }
+        if !self.cashouts.is_empty() && self.mode != TranscriptMode::UpDown {
+            return Err(TranscriptError::CashoutUnsupportedMode);
+        }
+        if self.schema_version < 2 && !self.cashouts.is_empty() {
+            return Err(TranscriptError::CashoutRequiresSchemaV2);
+        }
+        let mut seen_cashouts: Vec<usize> = Vec::new();
+        for cashout in &self.cashouts {
+            if cashout.penalty_bps == 0 || cashout.penalty_bps > 10_000 {
+                return Err(TranscriptError::InvalidCashoutPenalty {
+                    index: cashout.index,
+                    penalty_bps: cashout.penalty_bps,
+                });
+            }
+            if cashout.index >= self.participants.len() {
+                return Err(TranscriptError::CashoutUnknownParticipant(cashout.index));
+            }
+            if seen_cashouts.contains(&cashout.index) {
+                return Err(TranscriptError::DuplicateCashout(cashout.index));
+            }
+            seen_cashouts.push(cashout.index);
         }
         Ok(())
     }
@@ -206,6 +257,14 @@ pub enum TranscriptError {
         declared: u32,
         actual: u32,
     },
+    CashoutUnsupportedMode,
+    CashoutRequiresSchemaV2,
+    InvalidCashoutPenalty {
+        index: usize,
+        penalty_bps: u32,
+    },
+    CashoutUnknownParticipant(usize),
+    DuplicateCashout(usize),
 }
 
 impl std::fmt::Display for TranscriptError {
@@ -226,6 +285,22 @@ impl std::fmt::Display for TranscriptError {
                 f,
                 "participant_count {declared} does not match participants.len() {actual}"
             ),
+            Self::CashoutUnsupportedMode => {
+                write!(f, "cash-outs are only supported for updown transcripts")
+            }
+            Self::CashoutRequiresSchemaV2 => {
+                write!(f, "cash-outs require transcript schema version 2")
+            }
+            Self::InvalidCashoutPenalty { index, penalty_bps } => write!(
+                f,
+                "cash-out for participant {index} has invalid penalty_bps {penalty_bps}"
+            ),
+            Self::CashoutUnknownParticipant(index) => {
+                write!(f, "cash-out references unknown participant index {index}")
+            }
+            Self::DuplicateCashout(index) => {
+                write!(f, "participant {index} has more than one cash-out")
+            }
         }
     }
 }

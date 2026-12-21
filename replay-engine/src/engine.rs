@@ -3,6 +3,7 @@
 
 use crate::errors::ContractError;
 use crate::fee_incidence::FeeIncidence;
+use crate::math_common::BPS_DENOMINATOR;
 use crate::settlement_math::{
     compute_precision_payouts_with_policy_and_model, compute_updown_payouts_with_model,
     PrecisionEntry, PrecisionPayoutPolicy, PrecisionScoringMode, PrecisionScoringPolicy,
@@ -10,6 +11,7 @@ use crate::settlement_math::{
 };
 use crate::transcript::{
     ArchiveStatus, OutcomeKind, RoundTranscript, TerminalAction, TranscriptError, TranscriptMode,
+    TranscriptParticipant,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -60,6 +62,19 @@ impl From<ContractError> for ReplayError {
     }
 }
 
+/// State after applying every recorded early cash-out, before terminal routing.
+struct PreparedRound<'a> {
+    /// Participants still active at settlement, in canonical index order.
+    active: Vec<&'a TranscriptParticipant>,
+    /// Cash-out payouts already owed to participants who exited early.
+    cashout_payouts: Vec<ReplayPayout>,
+    /// Pool totals after deducting every cashed-out position's full stake.
+    pool_up: i128,
+    pool_down: i128,
+    /// Forfeits credited to the protocol fee treasury by cash-outs.
+    cashout_fee: i128,
+}
+
 /// Recompute round outcomes from a canonical transcript.
 pub fn replay_round(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayError> {
     transcript.validate_schema()?;
@@ -71,55 +86,125 @@ pub fn replay_round(transcript: &RoundTranscript) -> Result<ReplayResult, Replay
         });
     }
 
+    let prepared = prepare_round(transcript)?;
+
     match transcript.terminal {
-        TerminalAction::Cancel => {
-            replay_full_refund(transcript, ArchiveStatus::Cancelled, OutcomeKind::Void)
-        }
-        TerminalAction::Void => {
-            replay_full_refund(transcript, ArchiveStatus::Voided, OutcomeKind::Void)
-        }
+        TerminalAction::Cancel => replay_full_refund(
+            transcript,
+            prepared,
+            ArchiveStatus::Cancelled,
+            OutcomeKind::Void,
+        ),
+        TerminalAction::Void => replay_full_refund(
+            transcript,
+            prepared,
+            ArchiveStatus::Voided,
+            OutcomeKind::Void,
+        ),
         TerminalAction::FallbackRefund => replay_full_refund(
             transcript,
+            prepared,
             ArchiveStatus::FallbackRefund,
             OutcomeKind::Refund,
         ),
         TerminalAction::Resolve => {
             if let Some(min) = transcript.min_participants {
-                if transcript.participant_count < min {
+                if (prepared.active.len() as u32) < min {
                     return replay_full_refund(
                         transcript,
+                        prepared,
                         ArchiveStatus::FallbackRefund,
                         OutcomeKind::Refund,
                     );
                 }
             }
-            replay_resolve(transcript)
+            replay_resolve(transcript, prepared)
         }
     }
 }
 
+/// Apply recorded early cash-outs in execution order.
+///
+/// Mirrors `cash_out_early` in `contracts/src/betting.rs`: the forfeit is
+/// `stake * penalty_bps / 10_000` (floor), the participant receives the
+/// remainder as pending winnings, and their full stake is removed from the
+/// side pool and from the active participant set.
+fn prepare_round<'a>(transcript: &'a RoundTranscript) -> Result<PreparedRound<'a>, ReplayError> {
+    let mut pool_up = transcript.pool_up;
+    let mut pool_down = transcript.pool_down;
+    let mut cashout_fee = 0i128;
+    let mut cashout_payouts = Vec::with_capacity(transcript.cashouts.len());
+    let mut cashed_out_indices: Vec<usize> = Vec::with_capacity(transcript.cashouts.len());
+
+    for cashout in &transcript.cashouts {
+        // validate_schema guarantees the index exists and is unique, and
+        // participant indices are 0..len in canonical order.
+        let participant = &transcript.participants[cashout.index];
+        let stake = participant.amount;
+        let forfeit = stake
+            .checked_mul(cashout.penalty_bps as i128)
+            .ok_or(ContractError::Overflow)?
+            / BPS_DENOMINATOR;
+        let payout = stake.checked_sub(forfeit).ok_or(ContractError::Overflow)?;
+
+        if participant.side_up.unwrap_or(true) {
+            pool_up = pool_up.checked_sub(stake).ok_or(ContractError::Overflow)?;
+        } else {
+            pool_down = pool_down
+                .checked_sub(stake)
+                .ok_or(ContractError::Overflow)?;
+        }
+
+        cashout_fee = cashout_fee
+            .checked_add(forfeit)
+            .ok_or(ContractError::Overflow)?;
+        cashout_payouts.push(ReplayPayout {
+            index: participant.index,
+            payout,
+            outcome: OutcomeKind::Refund,
+        });
+        cashed_out_indices.push(participant.index);
+    }
+
+    let active = transcript
+        .participants
+        .iter()
+        .filter(|p| !cashed_out_indices.contains(&p.index))
+        .collect();
+
+    Ok(PreparedRound {
+        active,
+        cashout_payouts,
+        pool_up,
+        pool_down,
+        cashout_fee,
+    })
+}
+
 fn replay_full_refund(
-    transcript: &RoundTranscript,
+    _transcript: &RoundTranscript,
+    prepared: PreparedRound<'_>,
     status: ArchiveStatus,
     outcome: OutcomeKind,
 ) -> Result<ReplayResult, ReplayError> {
-    let payouts = transcript
-        .participants
-        .iter()
-        .map(|p| ReplayPayout {
-            index: p.index,
-            payout: p.amount,
-            outcome,
-        })
-        .collect();
+    let mut payouts = prepared.cashout_payouts;
+    payouts.extend(prepared.active.iter().map(|p| ReplayPayout {
+        index: p.index,
+        payout: p.amount,
+        outcome,
+    }));
+    payouts.sort_by_key(|p| p.index);
     Ok(ReplayResult {
         archive_status: status,
-        total_fee: 0,
+        total_fee: prepared.cashout_fee,
         payouts,
     })
 }
 
-fn replay_resolve(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayError> {
+fn replay_resolve(
+    transcript: &RoundTranscript,
+    prepared: PreparedRound<'_>,
+) -> Result<ReplayResult, ReplayError> {
     let final_price = transcript.final_price;
     // Transcripts recorded before #531 omit `fee_model`; absent means the
     // pre-#268 behaviour, which was always fee-on-pot.
@@ -127,8 +212,8 @@ fn replay_resolve(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayEr
 
     match transcript.mode {
         TranscriptMode::UpDown => {
-            let positions: Vec<UpDownPosition> = transcript
-                .participants
+            let positions: Vec<UpDownPosition> = prepared
+                .active
                 .iter()
                 .map(|p| UpDownPosition {
                     index: p.index,
@@ -145,28 +230,30 @@ fn replay_resolve(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayEr
                 &positions,
                 transcript.price_start,
                 final_price,
-                transcript.pool_up,
-                transcript.pool_down,
+                prepared.pool_up,
+                prepared.pool_down,
                 transcript.fee_bps,
                 fee_model,
             )?;
             let entries = settlement.payouts;
-            let total_fee = settlement.fee_amount;
+            let total_fee = prepared
+                .cashout_fee
+                .checked_add(settlement.fee_amount)
+                .ok_or(ContractError::PayoutOverflow)?;
 
-            let payouts = entries
-                .iter()
-                .map(|e| ReplayPayout {
-                    index: e.index,
-                    payout: e.payout,
-                    outcome: if e.is_refund {
-                        OutcomeKind::Refund
-                    } else if e.is_winner {
-                        OutcomeKind::Win
-                    } else {
-                        OutcomeKind::Loss
-                    },
-                })
-                .collect();
+            let mut payouts = prepared.cashout_payouts;
+            payouts.extend(entries.iter().map(|e| ReplayPayout {
+                index: e.index,
+                payout: e.payout,
+                outcome: if e.is_refund {
+                    OutcomeKind::Refund
+                } else if e.is_winner {
+                    OutcomeKind::Win
+                } else {
+                    OutcomeKind::Loss
+                },
+            }));
+            payouts.sort_by_key(|p| p.index);
 
             Ok(ReplayResult {
                 archive_status: ArchiveStatus::Resolved,
@@ -175,8 +262,8 @@ fn replay_resolve(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayEr
             })
         }
         TranscriptMode::Precision => {
-            let entries: Vec<PrecisionEntry> = transcript
-                .participants
+            let entries: Vec<PrecisionEntry> = prepared
+                .active
                 .iter()
                 .map(|p| PrecisionEntry {
                     index: p.index,
@@ -199,22 +286,24 @@ fn replay_resolve(transcript: &RoundTranscript) -> Result<ReplayResult, ReplayEr
             )?;
 
             let math = settlement.payouts;
-            let total_fee = settlement.fee_amount;
+            let total_fee = prepared
+                .cashout_fee
+                .checked_add(settlement.fee_amount)
+                .ok_or(ContractError::PayoutOverflow)?;
 
-            let payouts = math
-                .iter()
-                .map(|e| ReplayPayout {
-                    index: e.index,
-                    payout: e.payout,
-                    outcome: if e.is_refund {
-                        OutcomeKind::Refund
-                    } else if e.is_winner {
-                        OutcomeKind::Win
-                    } else {
-                        OutcomeKind::Loss
-                    },
-                })
-                .collect();
+            let mut payouts = prepared.cashout_payouts;
+            payouts.extend(math.iter().map(|e| ReplayPayout {
+                index: e.index,
+                payout: e.payout,
+                outcome: if e.is_refund {
+                    OutcomeKind::Refund
+                } else if e.is_winner {
+                    OutcomeKind::Win
+                } else {
+                    OutcomeKind::Loss
+                },
+            }));
+            payouts.sort_by_key(|p| p.index);
 
             Ok(ReplayResult {
                 archive_status: ArchiveStatus::Resolved,
