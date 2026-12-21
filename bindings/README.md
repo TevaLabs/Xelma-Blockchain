@@ -198,3 +198,7 @@ message disagrees.
 3. Update the "Error reference" table above so the code, exception name, and
    meaning match.
 4. Re-run `node bindings/scripts/check-error-parity.mjs` locally until it exits 0.
+
+## Running tests locally without WASM
+
+When `WASM_PATH` is unset or missing, the WASM artifact tests in `tests/bindings.vitest.test.ts` skip with an actionable message. CI sets `WASM_PATH` automatically in `.github/workflows/ci.yml`.
