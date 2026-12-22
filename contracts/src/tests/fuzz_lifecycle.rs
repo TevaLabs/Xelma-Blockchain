@@ -21,11 +21,6 @@
 
 extern crate std;
 
-use std::env;
-use std::format;
-use std::string::ToString;
-use std::vec;
-use std::vec::Vec;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, RngSeed, TestRunner};

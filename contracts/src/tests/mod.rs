@@ -41,6 +41,7 @@ mod market_snapshot;
 mod migration_versioning;
 mod min_bet;
 mod mode_tests;
+mod one_sided_policy_vectors;
 mod one_sided_settlement;
 mod ops_archive_reclaim;
 mod oracle_committee_settlement;
