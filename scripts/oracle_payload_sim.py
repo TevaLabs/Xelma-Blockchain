@@ -39,7 +39,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         epilog=(
             "Examples:\n"
             "  # Basic payload validation\n"
-            "  %(prog)s --price 12345 --round-id 100 --network-id $(python -c \"import hashlib; print(hashlib.sha256(b'Test SDF Network ; September 2015').hexdigest())\") --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABLF4\n\n"
+            "  %(prog)s --price 12345 --round-id 100 --network-id $(python -c \"import hashlib; print(hashlib.sha256(b'Test SDF Network ; September 2015').hexdigest())\") --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4\n\n"
             "  # Full validation with deviation guardrails\n"
             "  %(prog)s --price 15500 --round-id 100 --network-id <hex> --contract-addr C... --start-price 15000 --max-deviation-bps 5000\n\n"
             "  # With confidence score\n"
@@ -263,6 +263,7 @@ def build_stellar_cli(args: argparse.Namespace, payload_json: str) -> str:
         f"  --id {cid} \\\n"
         f"  --source {skey} \\\n"
         f"  --network {network} \\\n"
+        f"  -- \\\n"
         f"  resolve_round \\\n"
         f"  --payload '{compact}'"
     )

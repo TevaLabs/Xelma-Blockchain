@@ -19,7 +19,7 @@ Xelma-Blockchain/
 │   │   ├── lib.rs                 # Crate root — module declarations & public exports
 │   │   ├── contract.rs            # Core contract implementation
 │   │   ├── common.rs              # Shared utilities, constants & helper functions
-│   │   ├── errors.rs              # 50 contract error variants
+│   │   ├── errors.rs              # 83 contract error variants
 │   │   ├── types.rs               # DataKey, Round, OraclePayload, etc.
 
 ---
@@ -48,7 +48,7 @@ Xelma-Blockchain/
 │   │       ├── pause.rs           # Emergency pause/unpause
 │   │       ├── property_invariants.rs # Protocol invariant assertions
 │   │       ├── reference_model.rs # Simplified reference impl for invariants
-│   │       ├── resolution.rs      # Payout execution and settlement
+│   │       ├── resolution/        # Payout execution and settlement
 │   │       ├── security.rs        # Oracle auth, nonce, replay defense
 │   │       ├── storage_benchmarks.rs # Storage footprint benchmarks
 │   │       ├── ttl_tests.rs       # TTL extension & rent policy
@@ -150,7 +150,7 @@ helpers, and the business logic for dual-mode prediction markets.
 | `lifecycle.rs` | Round create → resolve lifecycle |
 | `betting.rs` | `place_bet`, duplicate checks, balance deduction |
 | `mode_tests.rs` | Mode branching in `create_round`, `place_bet`, `place_precision_prediction` |
-| `resolution.rs` | `resolve_round`, payout math, refunds |
+| `resolution/` | `resolve_round`, payout math, refunds |
 | `security.rs` | Oracle payload validation, nonce replay, deviation |
 | `pause.rs` | Pause/unpause enforcement across mutating entrypoints |
 | `windows.rs` | `set_windows` / `schedule_windows` |
@@ -168,25 +168,31 @@ helpers, and the business logic for dual-mode prediction markets.
 
 ### `contracts/src/errors.rs`
 
-**Purpose:** Defines the `ContractError` enum with 50 variants. Each variant has
-a unique numeric code used by Stellar transaction results.
+**Purpose:** Defines the `ContractError` enum with 83 variants. Each variant has
+a unique numeric code used by Stellar transaction results. Codes are not
+contiguous (retired codes are never reused), so the highest code is not the
+variant count. The full code table is in [CONTRACT_ERRORS.md](CONTRACT_ERRORS.md).
+
+> **Drift guard:** `npm --prefix bindings run test:parity` (CI job *Error Code
+> Parity*) fails if a variant count in this file, or any error written as
+> `Name (code)`, disagrees with `errors.rs`. Keep both forms when editing.
 
 **Related tests:**
 
 | Test module | Covers |
 |---|---|
-| `guard_tests.rs` | Auth errors (4, 5) |
-| `betting.rs` | Bet validation errors (6–10) |
-| `lifecycle.rs` | Round state errors (7, 8, 16, 20) |
-| `mode_tests.rs` | Mode errors (14, 15) |
-| `resolution.rs` | Resolution errors (8, 16, 24) |
-| `security.rs` | Oracle errors (18, 19, 33, 49, 50) |
+| `guard_tests.rs` | Role enforcement (host `require_auth` failures, no contract code), RoundAlreadyActive (20) |
+| `betting.rs` | InvalidBetAmount (6), NoActiveRound (7), RoundEnded (8), InsufficientBalance (9), AlreadyBet (10), StakeExceedsMax (28), ExposureCapExceeded (29), BettingClosed (102) |
+| `lifecycle.rs` | RoundAlreadyActive (20), RoundNotCancellable (27), InvalidStartPrice (31) |
+| `mode_tests.rs` | InvalidMode (14), WrongModeForPrediction (15) |
+| `resolution/` | NoActiveRound (7), InvalidMode (14), InvalidMinParticipants (35) |
+| `security.rs` | StaleOracleData (18), InvalidOracleRound (19), FutureOracleData (24), OracleNonceReused (33), OracleDeviationExceeded (41), OracleNetworkMismatch (49), OracleTimestampOutsideWindow (66) |
 | `pause.rs` | ContractPaused (22) |
 | `windows.rs` | WindowOutOfRange (23) |
-| `overflow_tests.rs` | Overflow (11), PayoutOverflow (25) |
+| `overflow_tests.rs` | PayoutOverflow (25), PendingWinningsCapExceeded (30) |
 | `edge_cases.rs` | Various boundary error codes |
 | `config_timelock.rs` | CommitmentNotFound (45), RoundNotEnded (16) |
-| `migration_versioning.rs` | UnsupportedSchemaVersion (42), InvalidMigrationPath (43), MigrationActiveRound (44) |
+| `migration_versioning.rs` | UnsupportedSchemaVersion (42), MigrationActiveRound (44) |
 | `event_coverage.rs` | Error-path event gaps |
 
 ---
@@ -248,7 +254,7 @@ cargo test --package xelma-contract initialization -- --nocapture
 
 **Good-first tasks:**
 - [ ] Add a test for initialization with identical admin/oracle addresses
-  (expect `AdminIsOracle`)
+  (expect `OracleNetworkMismatch` (49))
 - [ ] Verify that all default persistent keys (Admin, Oracle, Paused,
   SchemaVersion, BetWindowLedgers, RunWindowLedgers) are present after
   initialization
@@ -387,7 +393,7 @@ These test files involve complex multi-step scenarios, protocol invariants,
 economic safety, or chaos recovery. They require deeper understanding of the
 contract and the Stellar/Soroban execution model.
 
-#### `contracts/src/tests/resolution.rs`
+#### `contracts/src/tests/resolution/`
 
 **Covers:** Full settlement logic — UpDown proportional payouts, Precision
 closest/tie payouts, unchanged-price refunds, remainder (dust) policy.
@@ -613,8 +619,8 @@ cd bindings && npm run test:parity
 - [ ] If a new public entrypoint is added to the contract, regenerate
   bindings and verify parity passes
 - [ ] If a new `ContractError` variant is added, manually update the error
-  map in `bindings/src/index.ts` (the parity script does not check enum
-  parity — see SR-2026-04-001)
+  map in `bindings/src/index.ts`, the table in `docs/CONTRACT_ERRORS.md`,
+  and the variant count in this file (all checked by `npm run test:parity`)
 
 **Regeneration commands:**
 ```bash

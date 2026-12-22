@@ -864,8 +864,13 @@ fn _find_cursor_in_leaderboard(sorted: &Vec<LeaderboardEntry>, cursor: &Option<A
 /// `cursor`: The last user address from the previous page, or `None` to start
 /// from the beginning. Returns error if `limit` exceeds `MAX_PAGE_SIZE` (100).
 ///
-/// The returned `next_cursor` is the last address included in this page, or
-/// `None` when the page is empty or the dataset is exhausted.
+/// Returns `PageSizeExceeded` if `limit` is 0.
+///
+/// The returned `next_cursor` is the last participant *scanned* for this page,
+/// or `None` once no participants remain after `cursor`. Participants who
+/// committed but have not revealed are scanned without producing an item, so a
+/// page may be short, or even empty, while `next_cursor` is still `Some`. Keep
+/// paging until `next_cursor` is `None`.
 pub fn get_precision_predictions_cursor(
     env: Env,
     cursor: Option<Address>,
@@ -905,9 +910,9 @@ pub fn get_precision_predictions_cursor(
         if let Some(user) = participants.get(i) {
             let pred_key = DataKeyScoped::PrecisionPosition(round.round_id, user.clone());
             if let Some(pred) = env.storage().persistent().get(&pred_key) {
-                last_addr = Some(user.clone());
                 items.push_back(pred);
             }
+            last_addr = Some(user);
         }
     }
 
@@ -917,7 +922,10 @@ pub fn get_precision_predictions_cursor(
 /// Returns a cursor-based page of Up/Down positions for the active round.
 ///
 /// Each item is a `(Address, UserPosition)` pair sorted by address ascending.
-/// Returns error if `limit` exceeds `MAX_PAGE_SIZE` (100).
+/// Returns `PageSizeExceeded` if `limit` is 0 or exceeds `MAX_PAGE_SIZE` (100).
+///
+/// `next_cursor` follows the same rule as [`get_precision_predictions_cursor`]:
+/// keep paging until it is `None`.
 pub fn get_updown_positions_cursor(
     env: Env,
     cursor: Option<Address>,
@@ -956,8 +964,8 @@ pub fn get_updown_positions_cursor(
     for i in start..end {
         if let Some(user) = participants.get(i) {
             let pos_key = DataKeyScoped::Position(round.round_id, user.clone());
+            last_addr = Some(user.clone());
             if let Some(pos) = env.storage().persistent().get(&pos_key) {
-                last_addr = Some(user.clone());
                 items.push_back((user, pos));
             }
         }
