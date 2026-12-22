@@ -331,6 +331,61 @@ const stats = await client.get_user_stats({ user: userAddress });
 console.log(`Wins: ${stats.total_wins}, Streak: ${stats.current_streak}`);
 ```
 
+### Offline settlement replay (audits and disputes)
+
+The [`xelma-replay` workspace crate](./replay-engine/) recomputes round outcomes
+from a versioned JSON transcript using the settlement math. Auditors and
+contributors can compare the replayed archive status, fees and participant
+payouts against the recorded live outcome without a Stellar RPC connection,
+wallet or deployment. Cargo may need to download dependencies on the first run.
+
+From the repository root, using the pinned Rust toolchain:
+
+```bash
+# Verify a recorded round (the default mode is --verify)
+./scripts/replay/replay.sh replay-engine/fixtures/updown_resolve_golden.json
+
+# Print the calculated outcome or its transcript commitment
+./scripts/replay/replay.sh --replay replay-engine/fixtures/updown_resolve_golden.json
+./scripts/replay/replay.sh --hash replay-engine/fixtures/updown_resolve_golden.json
+
+# Run the golden and property-based parity tests
+cargo test -p xelma-replay --test replay_parity
+```
+
+The verifier prints `OK: live == replay (...)` on success and exits non-zero
+with field-level diagnostics if the computed result differs from the expected
+outcome. `--replay` prints the calculated result without checking parity;
+`--hash` prints the canonical transcript's SHA-256 commitment.
+
+**Fixture layout:** [`replay-engine/fixtures/`](./replay-engine/fixtures/) contains
+four checked-in transcripts: `updown_resolve_golden.json`, `updown_cancel.json`,
+`precision_fallback_refund.json` and `precision_void_dispute.json`.
+Each contains schema version 1, the round inputs, oracle payload, participants
+in ascending index order and an `expected` outcome. See the
+[parity tests](./replay-engine/tests/replay_parity.rs) and the
+[transcript schema](./replay-engine/src/transcript.rs) for the exact format.
+
+**Regenerate a fixture:** there is no dedicated fixture-generation script.
+For an intentional settlement change, capture the updated inputs and expected
+archive status, fee and per-participant payouts from the corresponding live
+contract test or audited round. Update the relevant fixture JSON, keeping
+participant indices contiguous from zero and `participant_count` consistent.
+Use `--replay` to inspect the recalculated output, but do not blindly replace
+the expected outcome with it: the independent live result is the parity
+reference. Verify every fixture before committing:
+
+```bash
+for fixture in replay-engine/fixtures/*.json; do
+  ./scripts/replay/replay.sh --verify "$fixture" || exit 1
+done
+cargo test -p xelma-replay --test replay_parity
+git diff -- replay-engine/fixtures/
+```
+
+See the [replay tooling guide](./scripts/replay/README.md) for transcript
+fields, terminal paths, hash commitments and mismatch diagnostics.
+
 ---
 
 ## 🔐 Security
