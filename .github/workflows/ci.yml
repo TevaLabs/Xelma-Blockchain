@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 jobs:
+  # Local contributors can reproduce the Rust test, clippy, and WASM build/size
+  # gates with `./scripts/dev_check.sh` (or `./scripts/dev_check.sh --quick`).
+  # Keep flags in `scripts/dev_check.sh` in sync when updating these steps.
   rust-test:
     name: Rust Tests
     runs-on: ubuntu-latest

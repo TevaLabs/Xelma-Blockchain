@@ -62,11 +62,19 @@ sent back for detail before they are picked up.
 ## Development Setup
 
 1. Fork and clone the repository.
-2. Install Rust and Node.js dependencies.
-3. Run local validation before opening a PR:
-   - `cargo test --workspace`
-   - `cargo clippy --workspace --all-targets -- -D warnings`
-   - `cargo fmt --all -- --check`
+2. Install Rust (including the `wasm32v1-none` target: `rustup target add wasm32v1-none`) and Node.js dependencies.
+3. Run the single-command local CI mirror before opening a PR:
+   ```bash
+   ./scripts/dev_check.sh
+   ```
+   This runs `cargo fmt --all -- --check`, the workspace and targeted test suites in CI order, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the release WASM build + size gate (`scripts/check_wasm_size.sh`).
+
+   For faster iteration while developing, pass `--quick` to run formatting, clippy, and library unit tests only:
+   ```bash
+   ./scripts/dev_check.sh --quick
+   ```
+
+   For TypeScript bindings changes, also run:
    - `cd bindings && npm ci && npm run build`
    - `cd bindings && npm run test:parity` (ABI drift check; mirrors the CI `bindings-test` job)
 
