@@ -71,6 +71,8 @@ field is validated in order; a failure at any step rejects the entire submission
 11. nonce not consumed                 → OracleNonceReused
 12. current_ledger ≥ end_ledger        → RoundNotEnded
 13. min-participants check             → fallback refund (not an error)
+```
+
 ### Validation order (`contract.rs`)
 
 ```
@@ -232,58 +234,163 @@ function networkIdFor(networkPassphrase: string): Buffer {
 
 ### 3.6 Payload Simulator CLI (`scripts/oracle_payload_sim.py`)
 
-A CLI tool to build, validate, and preview `OraclePayload`s *before* submitting a
-real on-chain transaction. Catches common mistakes — wrong `network_id`, stale
-timestamps, deviation overruns, malformed addresses — without consuming gas or
-burning nonces.
+Builds, validates, and previews an `OraclePayload` *before* you submit a real
+transaction. It catches common mistakes (malformed `network_id`, old timestamps,
+deviation overruns, malformed addresses) without spending fees or consuming a
+nonce. It works offline: it makes no RPC calls and signs nothing.
 
-**Usage:**
+> **⚠️ Never use production keys with this tool.** Do not pass a secret key
+> (`S...`) or seed phrase to any flag, and do not run it on a host or in a shell
+> that holds the production oracle key. `--oracle-key` takes a *key identity
+> name* (as listed by `stellar keys ls`) and copies it verbatim into the printed
+> command, so a secret passed there ends up in your terminal output, shell
+> history, and CI logs. Use a testnet identity. If a production secret is ever
+> passed to it, treat the key as compromised and rotate it
+> ([Section 9](#9-oracle-rotation-two-step-with-mandatory-delay)).
 
-```bash
-python3 scripts/oracle_payload_sim.py \
-  --price 12345 \
-  --round-id <start_ledger> \
-  --network-id-from-passphrase "Test SDF Network ; September 2015" \
-  --contract-addr <CONTRACT_ID>
-```
+#### Prerequisites
 
-**What it validates (all local, no RPC call needed):**
+- Python 3.10 or newer; no third-party packages.
+- Run from the repository root.
+- For a real round: the active round's `start_ledger` (from `get_active_round`)
+  and the deployed contract address.
+- Stellar CLI only if you intend to run the command printed by `--stellar-cli`.
 
-| Check | Requires | Rejects if |
-|-------|----------|------------|
-| Price > 0 | `--price` | Zero or negative |
-| Timestamp freshness | `--timestamp` (default: now) | Future or >300 s old |
-| round_id range | `--round-id` | Outside u32 |
-| nonce range | `--nonce` (default: 1) | Outside u64 |
-| network_id format | `--network-id` or `--network-id-from-passphrase` | Not 64 hex chars |
-| contract_addr format | `--contract-addr` | Not a valid C… address |
-| Confidence range | `--confidence` | Outside 0–10000 bps |
-| Deviation guardrails | `--start-price` + `--max-deviation-bps` | Exceeds threshold |
-| Confidence floor | `--confidence` + `--min-confidence-bps` | Below minimum |
+The examples below run as written. They use the all-zero contract address as a
+stand-in; replace it, and `--round-id`, with your own values.
 
-**Example — full validation with deviation guardrails:**
+#### Arguments
+
+| Argument | Required | Description |
+|---|---|---|
+| `--price` | Yes | Settlement price, integer with 4 decimals (`12345` = $1.2345) |
+| `--round-id` | Yes | Active round's **`start_ledger`**, not `Round.round_id` |
+| `--contract-addr` | Yes | Contract the payload targets (`C...`) |
+| `--network-id` | One of these two | SHA-256 of the network passphrase, 64 hex chars |
+| `--network-id-from-passphrase` | One of these two | Passphrase to hash into `network_id` |
+| `--timestamp` | No | Unix seconds the price was observed (default: now) |
+| `--nonce` | No | Per-round replay nonce (default: `1`) |
+| `--confidence` | No | Confidence score, 0–10000 bps |
+| `--start-price`, `--max-deviation-bps` | No | Pass both to run the deviation check |
+| `--min-confidence-bps` | No | Confidence floor to compare against |
+| `--json` | No | Print only the payload JSON |
+| `--check-only` | No | Print a JSON validation report |
+| `--stellar-cli` | No | Also print a `stellar contract invoke` command |
+| `--contract-id`, `--oracle-key`, `--network` | No | Values for that command (`--network` defaults to `testnet`) |
+
+#### Example and sample output
 
 ```bash
 python3 scripts/oracle_payload_sim.py \
   --price 15500 \
   --round-id 100 \
   --network-id-from-passphrase "Test SDF Network ; September 2015" \
-  --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABLF4 \
+  --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
   --start-price 15000 \
-  --max-deviation-bps 5000 \
-  --stellar-cli \
-  --contract-id CCJZ5NJGZKP5I5TRLXU3M6YIQKU7D24B5E6Z6F6J4X5Y6Z7J6K5L4M3N \
-  --oracle-key my-oracle-key
+  --max-deviation-bps 5000
 ```
 
-**Output** includes a copy-paste `stellar contract invoke` command at the bottom,
-so the operator can paste it directly into their terminal.
+Sample output (your timestamps will differ):
 
-**Exit codes:** `0` = all checks passed, `2` = one or more validation failures.
+```text
+╔═══════════════════════════════════════════╗
+║  Oracle Payload Simulator                 ║
+╚═══════════════════════════════════════════╝
 
-**No secrets:** The tool never requires a secret key — it is purely a pre-flight
-check. The `--oracle-key` flag is only used for the copy-paste CLI command
-template, not for signing.
+── Validation ──────────────────────────────
+  ✓ price: 15500 (valid u128, > 0)
+  ✓ timestamp: 1797933686 (Unix epoch second)
+  ✓ timestamp: fresh (0s old, within 300s window)
+  ✓ round_id: 100 (valid u32)
+  ✓ nonce: 1 (valid u64)
+  ✓ network_id: cee0302d59844d32...a37abedf28ecd472 (32 bytes hex)
+  ✓ contract_addr: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 (valid Stellar contract address)
+  ✓ confidence: None (legacy mode)
+  ✓ deviation: |15500 - 15000| = 500 → 333 bps (max: 5000)
+
+  ✔ All checks passed — payload ready to submit.
+
+── JSON Payload ────────────────────────────
+{
+  "price": "15500",
+  "timestamp": 1797933686,
+  "round_id": 100,
+  "nonce": 1,
+  "network_id": "cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472",
+  "contract_addr": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+  "confidence": null
+}
+```
+
+#### Validating a payload before submission
+
+1. Read the active round and note `start_ledger` and `price_start`.
+2. Run the simulator with the exact values you will submit, including
+   `--timestamp` and `--nonce`. Add `--start-price` and `--max-deviation-bps`;
+   without both, the deviation check is skipped.
+3. Require exit code `0` **and** zero warnings. Warnings do not change the exit
+   code, yet some predict a rejection: a confidence below
+   `--min-confidence-bps` is only a warning here but fails on-chain with
+   `InvalidPrice`.
+4. Submit those same values with the oracle key, from your signing environment
+   (see [Section 5.1](#51-production-resolution-path-resolve_round)).
+
+For automation, `--check-only` prints a report with `valid`, `errors`,
+`warnings`, `checks`, and `payload`. This gate fails on errors and warnings:
+
+```bash
+python3 scripts/oracle_payload_sim.py \
+  --price 12345 \
+  --round-id 100 \
+  --network-id-from-passphrase "Test SDF Network ; September 2015" \
+  --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
+  --confidence 9500 \
+  --min-confidence-bps 5000 \
+  --check-only \
+  | python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(0 if r["valid"] and r["warnings"] == 0 else 1)' \
+  && echo "payload OK"
+```
+
+To preview the matching CLI command for a **testnet** identity:
+
+```bash
+python3 scripts/oracle_payload_sim.py \
+  --price 12345 \
+  --round-id 100 \
+  --network-id-from-passphrase "Test SDF Network ; September 2015" \
+  --contract-addr CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
+  --stellar-cli \
+  --contract-id CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
+  --oracle-key my-testnet-oracle
+```
+
+#### What is checked
+
+| Check | Inputs | Result if it fails |
+|-------|----------|------------|
+| Price is a non-zero `u128` | `--price` | Error |
+| Timestamp not in the future, at most 300 s old | `--timestamp` | Error |
+| `round_id` fits `u32` | `--round-id` | Error |
+| `nonce` fits `u64` | `--nonce` | Error |
+| `network_id` is 64 hex chars | `--network-id` | Error |
+| `contract_addr` looks like a `C...` address | `--contract-addr` | Error |
+| Confidence within 0–10000 bps | `--confidence` | Error |
+| Deviation within the limit | `--start-price` + `--max-deviation-bps` | Error |
+| Confidence at or above the floor | `--min-confidence-bps` | Warning |
+
+**Exit codes:** `0` = no errors (warnings are possible), `2` = validation errors
+or invalid arguments.
+
+**A pass is not a guarantee.** The tool cannot see chain state, so it does not
+check that:
+
+- the round exists, has ended, or has this `start_ledger`;
+- the nonce is unused;
+- the network and contract are the ones you meant (only their format is checked,
+  and the address checksum is not verified);
+- the timestamp is inside the round-relative window the contract enforces
+  ([Section 2](#field-requirements-in-detail)). The simulator's fixed 300 s age
+  limit is a separate, local rule.
 
 ---
 

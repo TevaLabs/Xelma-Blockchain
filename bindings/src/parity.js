@@ -9,9 +9,10 @@ const contractPath = path.resolve(__dirname, '../../contracts/src/contract.rs');
 const errorsContractPath = path.resolve(__dirname, '../../contracts/src/errors.rs');
 const bindingsPath = path.resolve(__dirname, './index.ts');
 const errorDocsPath = path.resolve(__dirname, '../../docs/CONTRACT_ERRORS.md');
+const contributorMapPath = path.resolve(__dirname, '../../docs/CONTRIBUTOR_MAP.md');
 
-if (!fs.existsSync(contractPath) || !fs.existsSync(errorsContractPath) || !fs.existsSync(bindingsPath) || !fs.existsSync(errorDocsPath)) {
-    console.error(`Could not find required files.\nContract: ${contractPath}\nErrors: ${errorsContractPath}\nBindings: ${bindingsPath}\nError docs: ${errorDocsPath}`);
+if (!fs.existsSync(contractPath) || !fs.existsSync(errorsContractPath) || !fs.existsSync(bindingsPath) || !fs.existsSync(errorDocsPath) || !fs.existsSync(contributorMapPath)) {
+    console.error(`Could not find required files.\nContract: ${contractPath}\nErrors: ${errorsContractPath}\nBindings: ${bindingsPath}\nError docs: ${errorDocsPath}\nContributor map: ${contributorMapPath}`);
     process.exit(1);
 }
 
@@ -19,6 +20,7 @@ const contractCode = fs.readFileSync(contractPath, 'utf8');
 const errorsContractCode = fs.readFileSync(errorsContractPath, 'utf8');
 const bindingsCode = fs.readFileSync(bindingsPath, 'utf8');
 const errorDocsCode = fs.readFileSync(errorDocsPath, 'utf8');
+const contributorMapCode = fs.readFileSync(contributorMapPath, 'utf8');
 
 // Parse contract exports inside `impl VirtualTokenContract` 
 const contractFns = [];
@@ -148,6 +150,29 @@ for (const [name, val] of Object.entries(bindingsErrors)) {
     }
 }
 
+// CONTRIBUTOR_MAP.md quotes the variant count and `Name (code)` references.
+const contributorMapDrift = [];
+const variantCount = Object.keys(errorVariants).length;
+const quotedCounts = [...contributorMapCode.matchAll(/\b([0-9]+) (?:contract error )?variants\b/g)];
+if (quotedCounts.length === 0) {
+    contributorMapDrift.push("No error variant count found (expected text like '<N> contract error variants').");
+}
+for (const [text, count] of quotedCounts) {
+    if (parseInt(count, 10) !== variantCount) {
+        contributorMapDrift.push(`'${text}' is stale: errors.rs has ${variantCount} variants.`);
+    }
+}
+// RoundMode / RoundArchiveStatus values share the `Name (n)` style, so they are skipped.
+const NON_ERROR_CODES = new Set(['UpDown', 'Precision', 'Resolved', 'Cancelled', 'FallbackRefund']);
+for (const [, name, code] of contributorMapCode.matchAll(/\b([A-Z][a-z]+(?:[A-Z][a-z]+)*)`? \(([0-9]+)\)/g)) {
+    if (NON_ERROR_CODES.has(name)) continue;
+    if (errorVariants[name] === undefined) {
+        contributorMapDrift.push(`'${name} (${code})' is not a ContractError variant.`);
+    } else if (errorVariants[name] !== parseInt(code, 10)) {
+        contributorMapDrift.push(`'${name}' is documented with code ${code} but has value ${errorVariants[name]} in contract.`);
+    }
+}
+
 let failed = false;
 
 if (missingInBindings.length > 0 || missingInContract.length > 0) {
@@ -175,11 +200,20 @@ if (errorsDrift.length > 0) {
     console.log("✅ Error enum parity check passed: Rust, TypeScript, and docs are synced.");
 }
 
+if (contributorMapDrift.length > 0) {
+    console.error("❌ Contributor map check failed: docs/CONTRIBUTOR_MAP.md is out of date");
+    failed = true;
+    contributorMapDrift.forEach(err => console.error(`  - ${err}`));
+} else {
+    console.log(`✅ Contributor map check passed: ${variantCount} error variants, all referenced codes match.`);
+}
+
 if (failed) {
     console.error("\n\n💡 To resolve parity drift:");
     console.error("  1. For method drift, regenerate/update the fromJSON map in bindings/src/index.ts.");
     console.error("  2. For error drift, update bindings/src/index.ts and docs/CONTRACT_ERRORS.md to match contracts/src/errors.rs.");
-    console.error("  3. Run `npm run test:parity` and consult CONTRIBUTING.md before committing.");
+    console.error("  3. For contributor map drift, update the counts and codes in docs/CONTRIBUTOR_MAP.md.");
+    console.error("  4. Run `npm run test:parity` and consult CONTRIBUTING.md before committing.");
     process.exit(1);
 } else {
     process.exit(0);

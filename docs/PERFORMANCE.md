@@ -72,6 +72,9 @@ paginated query functions enforce strict pagination limits:
 - Valid limits are `1..=100` (inclusive).
 - Cursor-based functions (leaderboard, predictions, positions) return `(Vec<T>, Option<Address>)`.
 - When results are exhausted, `next_cursor` is `None` and the page is empty.
+- `get_precision_predictions_cursor` skips participants who have not revealed
+  yet, so a page can be short or empty while `next_cursor` is still `Some`.
+  Stop on `next_cursor == None`, not on an empty page.
 
 **Gas guard rationale**:
 The 100-item limit ensures that even under worst-case data density (each item fetches
