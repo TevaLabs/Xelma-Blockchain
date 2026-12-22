@@ -115,15 +115,17 @@ pre-commit install
 The project uses storage-snapshot golden files (`contracts/test_snapshots/`) to detect
 unintentional changes to contract state, event emissions, and error behavior.
 
-### When snapshots should change
+### When snapshots legitimately change
 
-- You modified contract logic, storage keys, event payloads, or error variants.
-- You made non-semantic refactors that still cause snapshot output to differ (rare).
+- You modified storage keys, storage values, event payloads, or error variants.
+- You added or removed a test that writes to a golden file.
+- A deliberate refactor changed serialized output (e.g. field reordering in a `#[contracttype]`).
 
 ### When snapshots should NOT change
 
-- Your change is in an unrelated module, test infrastructure, or documentation.
-- CI reports snapshot drift that you did not intend — investigate before regenerating.
+- Your change is in an unrelated module, test infrastructure, documentation, or CI config.
+- CI reports snapshot drift that you did not intend — investigate the cause before regenerating.
+  Unexpected drift usually means a contract state or event change slipped in unintentionally.
 
 ### Updating snapshots
 
@@ -133,9 +135,22 @@ After an intentional behavior change, regenerate golden files from the repo root
 ./scripts/update_snapshots.sh
 ```
 
-Then review the diff, run the full suite, and commit the updated snapshots alongside
-your logic change. See [`contracts/test_snapshots/README.md`](./contracts/test_snapshots/README.md)
-for a step-by-step guide.
+The script records hashes before and after, runs the tests with `SNAPSHOT_UPDATE=1`, and
+prints which files changed. After it completes:
+
+1. Run `git diff contracts/test_snapshots/` and read every changed line.
+2. Run the full test suite to confirm nothing else broke: `cargo test --workspace`.
+3. Commit the updated `.snap` files in the **same commit** as the logic change that caused them.
+
+### PR review checklist for snapshot diffs
+
+When a PR includes changes under `contracts/test_snapshots/`, reviewers should verify:
+
+- [ ] Every changed `.snap` file is explained by a corresponding code change in the same PR.
+- [ ] No snapshot changed for a file the PR does not touch.
+- [ ] Added fields or events match the schema documented in `docs/EVENT_SCHEMA.md`.
+- [ ] Removed fields or events are intentional deprecations, not accidental deletions.
+- [ ] The PR description explicitly states which snapshots changed and why.
 
 ## Security Checks (local)
 
