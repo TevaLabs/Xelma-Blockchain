@@ -28,18 +28,13 @@ jobs:
           components: clippy
           targets: wasm32v1-none
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
+      - name: Cache Rust registry and build dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
+          # Job-specific keys; the action also hashes the compiler and Cargo manifests.
+          key: native-tests-${{ hashFiles('Cargo.lock') }}
+          cache-targets: "true"
+          cache-bin: "false"
 
       - name: Run cargo test
         run: cargo test --workspace --verbose --locked
@@ -114,19 +109,13 @@ jobs:
         with:
           targets: wasm32v1-none
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
+      - name: Cache Rust registry and build dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-build-
-            ${{ runner.os }}-cargo-
+          # Job-specific keys; the action also hashes the compiler and Cargo manifests.
+          key: wasm-release-${{ hashFiles('Cargo.lock') }}
+          cache-targets: "true"
+          cache-bin: "false"
 
       # `wasm32-unknown-unknown` on current Rust toolchains defaults to
       # enabling wasm `reference-types`, which the Soroban host rejects at
@@ -413,18 +402,13 @@ jobs:
           components: llvm-tools-preview
           targets: wasm32v1-none
 
-      - name: Cache Rust dependencies
-        uses: actions/cache@v4
+      - name: Cache Rust registry and build dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-coverage-
+          # Job-specific keys; the action also hashes the compiler and Cargo manifests.
+          key: coverage-${{ hashFiles('Cargo.lock') }}
+          cache-targets: "true"
+          cache-bin: "false"
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
