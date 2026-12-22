@@ -327,3 +327,135 @@ fn test_clear_next_schema_fails_when_not_set() {
     let res = client.try_clear_next_schema();
     assert_eq!(res, Err(Ok(ContractError::UnsupportedSchemaVersion)));
 }
+
+// ── Issue #860: migrate_schema must fail cleanly while a round is active ──
+
+fn setup_migration_env() -> (Env, Address, VirtualTokenContractClient<'static>) {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+
+    client.initialize(&admin, &oracle);
+    (env, contract_id, client)
+}
+
+fn set_schema_version(env: &Env, contract_id: &Address, version: Option<u32>) {
+    env.as_contract(contract_id, || match version {
+        Some(v) => env
+            .storage()
+            .persistent()
+            .set(&DataKeyCore::SchemaVersion, &v),
+        None => env
+            .storage()
+            .persistent()
+            .remove(&DataKeyCore::SchemaVersion),
+    });
+}
+
+fn migrated_to_v3_flag(env: &Env, contract_id: &Address) -> Option<bool> {
+    env.as_contract(contract_id, || {
+        env.storage()
+            .persistent()
+            .get::<_, bool>(&DataKeyCore::MigratedToV3)
+    })
+}
+
+#[test]
+fn test_blocked_v1_to_v2_leaves_schema_and_round_untouched() {
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, None);
+
+    client.create_round(&1_0000000u128, &None);
+    let round_before = client.get_active_round();
+    assert!(round_before.is_some());
+
+    let res = client.try_migrate_schema_v1_to_v2(&false);
+    assert_eq!(res, Err(Ok(ContractError::MigrationActiveRound)));
+
+    // No partial write: schema still v1 and the live round is unchanged.
+    assert_eq!(client.get_schema_version(), 1u32);
+    assert_eq!(client.get_active_round(), round_before);
+}
+
+#[test]
+fn test_blocked_v2_to_v3_leaves_schema_and_flag_untouched() {
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, Some(2));
+
+    client.create_round(&1_0000000u128, &None);
+    let res = client.try_migrate_schema_v2_to_v3(&false);
+    assert_eq!(res, Err(Ok(ContractError::MigrationActiveRound)));
+
+    assert_eq!(client.get_schema_version(), 2u32);
+    assert_eq!(migrated_to_v3_flag(&env, &contract_id), None);
+    assert!(client.get_active_round().is_some());
+}
+
+#[test]
+fn test_dry_run_v2_to_v3_still_validates_active_round() {
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, Some(2));
+
+    client.create_round(&1_0000000u128, &None);
+    let res = client.try_migrate_schema_v2_to_v3(&true);
+    assert_eq!(res, Err(Ok(ContractError::MigrationActiveRound)));
+    assert_eq!(client.get_schema_version(), 2u32);
+}
+
+#[test]
+fn test_active_round_guard_runs_before_source_version_check() {
+    // Schema is v2, so v1→v2 would also fail the version check. The active
+    // round guard runs first, so operators see the actionable error.
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, Some(2));
+
+    client.create_round(&1_0000000u128, &None);
+    let res = client.try_migrate_schema_v1_to_v2(&false);
+    assert_eq!(res, Err(Ok(ContractError::MigrationActiveRound)));
+}
+
+#[test]
+fn test_migration_blocked_with_active_precision_round_and_positions() {
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, Some(2));
+    client.update_oracle_heartbeat(&0u32);
+
+    let user = Address::generate(&env);
+    client.mint_initial(&user);
+    client.create_round(&1_0000000u128, &Some(1));
+    client.place_precision_prediction(&user, &100_0000000, &2297u128);
+
+    let res = client.try_migrate_schema_v2_to_v3(&false);
+    assert_eq!(res, Err(Ok(ContractError::MigrationActiveRound)));
+
+    // The user's position survives the rejected migration.
+    assert!(client.get_user_precision_prediction(&user).is_some());
+    assert_eq!(client.get_schema_version(), 2u32);
+    assert_eq!(migrated_to_v3_flag(&env, &contract_id), None);
+}
+
+#[test]
+fn test_migration_succeeds_after_active_round_is_cancelled() {
+    let (env, contract_id, client) = setup_migration_env();
+    set_schema_version(&env, &contract_id, None);
+
+    client.create_round(&1_0000000u128, &None);
+    assert_eq!(
+        client.try_migrate_schema_v1_to_v2(&false),
+        Err(Ok(ContractError::MigrationActiveRound))
+    );
+
+    client.cancel_round(&0u32);
+    assert!(client.get_active_round().is_none());
+
+    client.migrate_schema_v1_to_v2(&false);
+    assert_eq!(client.get_schema_version(), 2u32);
+
+    client.migrate_schema_v2_to_v3(&false);
+    assert_eq!(client.get_schema_version(), 3u32);
+    assert_eq!(migrated_to_v3_flag(&env, &contract_id), Some(true));
+}
