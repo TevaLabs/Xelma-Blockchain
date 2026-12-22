@@ -11,7 +11,9 @@
 //! - **Denylist overrides**: a denylisted address is refused **regardless of
 //!   mode**. This is an emergency block / ban that works on open deployments
 //!   too, and always takes precedence over the allowlist. An address carrying
-//!   both markers is blocked (#838).
+//!   both markers is blocked (#838). The same gate applies to every
+//!   participant entrypoint: betting/prediction/commit/reveal, early
+//!   cash-out, and claims (`claim_winnings` and `claim_many`, Issue #998).
 //! - **Allowlist mode**: when enabled via
 //!   [`set_access_control_enabled(true)`], only addresses that are explicitly
 //!   allowlisted are admitted. The admin signal (`DataKeyCore::AccessControlEnabled`)
@@ -223,7 +225,10 @@ pub fn get_access_policy(env: Env, user: Address) -> (bool, AccessState) {
     (enabled, get_access_state(env, user))
 }
 
-/// The single admission gate called by betting entrypoints (Issue #274).
+/// The single admission gate called by participant entrypoints (Issue #274).
+///
+/// Used by betting/prediction/commit/reveal, early cash-out, mint, and both
+/// claim paths (`claim_winnings`, `claim_many` — Issue #998).
 ///
 /// Rules (applied in this order):
 /// 1. A denylisted `user` is always rejected — this is an emergency block and
