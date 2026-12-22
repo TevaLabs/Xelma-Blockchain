@@ -708,6 +708,24 @@ pub fn commit_prediction(
     Ok(())
 }
 
+/// Reveals a previously committed Precision prediction.
+///
+/// # Window semantics (Issue #797)
+///
+/// Accepted only during the reveal-only window
+/// (`bet_end_ledger ≤ ledger < end_ledger`):
+///
+/// - `ledger < bet_end_ledger - close_buffer` (open bet window):
+///   [`ContractError::InvalidRevealWindow`];
+/// - `bet_end_ledger - close_buffer ≤ ledger < bet_end_ledger` (`close_buffer`
+///   soft-close window): [`ContractError::InvalidRevealWindow`] — soft-close
+///   blocks new bets/commits with [`ContractError::BettingClosed`] and does
+///   *not* open the reveal window early;
+/// - `bet_end_ledger ≤ ledger < end_ledger` (reveal-only window): accepted;
+/// - `ledger ≥ end_ledger`: [`ContractError::InvalidRevealWindow`].
+///
+/// The window check runs before any commitment or prediction write, so a
+/// rejected reveal leaves pools, balances, and storage unchanged.
 pub fn reveal_prediction(
     env: Env,
     user: Address,

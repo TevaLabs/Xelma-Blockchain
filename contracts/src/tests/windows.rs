@@ -898,3 +898,281 @@ fn test_reveal_window_opens_exactly_at_bet_end_ledger() {
     assert_eq!(prediction.predicted_price, price);
     assert_eq!(prediction.amount, 50_0000000);
 }
+
+// ─── Close-buffer soft-close vs reveal_prediction window boundaries ──────────
+
+/// Expected outcome for bet/commit entrypoints (`place_bet`,
+/// `place_precision_prediction`, `commit_prediction`) at a given ledger.
+fn expected_bet_outcome(
+    bet_end: u32,
+    close_buffer: u32,
+    ledger: u32,
+) -> Result<(), ContractError> {
+    let close_ledger = bet_end.saturating_sub(close_buffer);
+    if ledger >= bet_end {
+        Err(ContractError::RoundEnded)
+    } else if close_buffer > 0 && ledger >= close_ledger {
+        Err(ContractError::BettingClosed)
+    } else {
+        Ok(())
+    }
+}
+
+/// Expected outcome for `reveal_prediction` at a given ledger.
+/// Soft-close (`bet_end - close_buffer <= ledger < bet_end`) MUST NOT open
+/// reveals early: only `bet_end <= ledger < end_ledger` is accepted.
+fn expected_reveal_outcome(bet_end: u32, end_ledger: u32, ledger: u32) -> Result<(), ContractError> {
+    if ledger < bet_end || ledger >= end_ledger {
+        Err(ContractError::InvalidRevealWindow)
+    } else {
+        Ok(())
+    }
+}
+
+/// Verifies `place_bet` (UpDown), `place_precision_prediction`,
+/// `commit_prediction`, and `reveal_prediction` at `ledger` for a round with
+/// `(start_ledger, bet_window, run_window, close_buffer)`.
+/// Asserts exact error codes and zero pool/storage mutation on every reject.
+fn assert_window_boundaries_for_case(
+    start_ledger: u32,
+    bet_window: u32,
+    run_window: u32,
+    close_buffer: u32,
+    ledger: u32,
+) {
+    use super::ledger_snapshot::assert_ledger_unchanged;
+
+    let bet_end = start_ledger + bet_window;
+    let end_ledger = start_ledger + run_window;
+
+    // 1. UpDown mode: place_bet
+    {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|li| li.sequence_number = start_ledger);
+
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let user = Address::generate(&env);
+
+        client.initialize(&admin, &oracle);
+        client.update_oracle_heartbeat(&0u32);
+        client.mint_initial(&user);
+        apply_windows(&env, &client, bet_window, run_window);
+        client.set_close_buffer_ledgers(&close_buffer);
+        client.create_round(&1_0000000, &None);
+
+        let round_before = client.get_active_round().unwrap();
+        let balance_before = client.balance(&user);
+
+        env.ledger().with_mut(|li| li.sequence_number = ledger);
+        match expected_bet_outcome(bet_end, close_buffer, ledger) {
+            Ok(()) => {
+                client.place_bet(&user, &50_0000000, &BetSide::Up);
+                let round_after = client.get_active_round().unwrap();
+                assert_eq!(round_after.pool_up, 50_0000000);
+                assert_eq!(round_after.pool_down, 0);
+            }
+            Err(expected_err) => {
+                let res = assert_ledger_unchanged(&env, "place_bet reject", || {
+                    client.try_place_bet(&user, &50_0000000, &BetSide::Up)
+                });
+                assert_eq!(
+                    res,
+                    Err(Ok(expected_err)),
+                    "place_bet(start={start_ledger}, bet={bet_window}, buf={close_buffer}, ledger={ledger})"
+                );
+                let round_after = client.get_active_round().unwrap();
+                assert_eq!(round_after, round_before, "pools must not mutate on reject");
+                assert_eq!(client.balance(&user), balance_before);
+            }
+        }
+    }
+
+    // 2. Precision mode: place_precision_prediction, commit_prediction, reveal_prediction
+    {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|li| li.sequence_number = start_ledger);
+
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let direct_user = Address::generate(&env);
+        let commit_user = Address::generate(&env);
+        let reveal_user = Address::generate(&env);
+
+        client.initialize(&admin, &oracle);
+        client.update_oracle_heartbeat(&0u32);
+        client.mint_initial(&direct_user);
+        client.mint_initial(&commit_user);
+        client.mint_initial(&reveal_user);
+        apply_windows(&env, &client, bet_window, run_window);
+        // Create round with close_buffer = 0 first only if close_buffer >= bet_window,
+        // so `reveal_user` can legitimately commit at `start_ledger` before we apply
+        // `close_buffer` to test the soft-close vs reveal boundary.
+        client.create_round(&1_0000000, &Some(1));
+
+        let price = 2297u128;
+        let salt = boundary_test_salt(&env);
+        let reveal_hash = make_commitment(&env, price, &salt);
+        client.commit_prediction(&reveal_user, &reveal_hash, &50_0000000);
+
+        // Now apply the target close_buffer for the boundary checks.
+        client.set_close_buffer_ledgers(&close_buffer);
+
+        env.ledger().with_mut(|li| li.sequence_number = ledger);
+
+        // 2a. place_precision_prediction
+        let round_before = client.get_active_round().unwrap();
+        let direct_bal_before = client.balance(&direct_user);
+        match expected_bet_outcome(bet_end, close_buffer, ledger) {
+            Ok(()) => {
+                client.place_precision_prediction(&direct_user, &50_0000000, &price);
+                assert!(client.get_user_precision_prediction(&direct_user).is_some());
+            }
+            Err(expected_err) => {
+                let res = assert_ledger_unchanged(&env, "place_precision_prediction reject", || {
+                    client.try_place_precision_prediction(&direct_user, &50_0000000, &price)
+                });
+                assert_eq!(
+                    res,
+                    Err(Ok(expected_err)),
+                    "place_precision_prediction(start={start_ledger}, bet={bet_window}, buf={close_buffer}, ledger={ledger})"
+                );
+                assert_eq!(client.get_active_round().unwrap(), round_before);
+                assert_eq!(client.balance(&direct_user), direct_bal_before);
+            }
+        }
+
+        // 2b. commit_prediction
+        let round_before = client.get_active_round().unwrap();
+        let commit_bal_before = client.balance(&commit_user);
+        let commit_hash = BytesN::from_array(&env, &[9u8; 32]);
+        match expected_bet_outcome(bet_end, close_buffer, ledger) {
+            Ok(()) => {
+                client.commit_prediction(&commit_user, &commit_hash, &50_0000000);
+                assert_eq!(client.balance(&commit_user), commit_bal_before - 50_0000000);
+            }
+            Err(expected_err) => {
+                let res = assert_ledger_unchanged(&env, "commit_prediction reject", || {
+                    client.try_commit_prediction(&commit_user, &commit_hash, &50_0000000)
+                });
+                assert_eq!(
+                    res,
+                    Err(Ok(expected_err)),
+                    "commit_prediction(start={start_ledger}, bet={bet_window}, buf={close_buffer}, ledger={ledger})"
+                );
+                assert_eq!(client.get_active_round().unwrap(), round_before);
+                assert_eq!(client.balance(&commit_user), commit_bal_before);
+            }
+        }
+
+        // 2c. reveal_prediction
+        let round_before = client.get_active_round().unwrap();
+        let reveal_bal_before = client.balance(&reveal_user);
+        match expected_reveal_outcome(bet_end, end_ledger, ledger) {
+            Ok(()) => {
+                client.reveal_prediction(&reveal_user, &price, &salt);
+                let pred = client
+                    .get_user_precision_prediction(&reveal_user)
+                    .expect("valid reveal must store prediction");
+                assert_eq!(pred.predicted_price, price);
+                assert_eq!(pred.amount, 50_0000000);
+            }
+            Err(expected_err) => {
+                let res = assert_ledger_unchanged(&env, "reveal_prediction reject", || {
+                    client.try_reveal_prediction(&reveal_user, &price, &salt)
+                });
+                assert_eq!(
+                    res,
+                    Err(Ok(expected_err)),
+                    "reveal_prediction(start={start_ledger}, bet={bet_window}, run={run_window}, buf={close_buffer}, ledger={ledger})"
+                );
+                assert_eq!(client.get_active_round().unwrap(), round_before);
+                assert_eq!(client.balance(&reveal_user), reveal_bal_before);
+                assert!(client.get_user_precision_prediction(&reveal_user).is_none());
+            }
+        }
+    }
+}
+
+/// Table-driven boundary matrix over `(start_ledger, bet_window, run_window, close_buffer)`:
+/// tests every inclusive/exclusive transition point (`start`, `close_ledger - 1`,
+/// `close_ledger`, `bet_end - 1`, `bet_end`, `end - 1`, `end`, `end + 1`).
+#[test]
+fn test_window_boundaries_close_buffer_and_reveal_table() {
+    let configs: &[(u32, u32, u32, u32)] = &[
+        // (start_ledger, bet_window, run_window, close_buffer)
+        (0, 6, 12, 0),    // no soft-close
+        (0, 6, 12, 1),    // 1-ledger soft-close
+        (0, 6, 12, 3),    // half-window soft-close
+        (0, 6, 12, 5),    // only ledger 0 open
+        (0, 6, 12, 6),    // close_buffer == bet_window (entire bet window soft-closed)
+        (10, 8, 16, 2),   // non-zero start_ledger
+        (50, 10, 20, 12), // close_buffer > bet_window (saturating_sub)
+    ];
+
+    for &(start, bet_w, run_w, buf) in configs {
+        let bet_end = start + bet_w;
+        let end = start + run_w;
+        let close_ledger = bet_end.saturating_sub(buf);
+
+        let mut candidate_ledgers = [
+            start,
+            close_ledger.saturating_sub(1).max(start),
+            close_ledger.max(start),
+            bet_end.saturating_sub(1).max(start),
+            bet_end,
+            end.saturating_sub(1),
+            end,
+            end + 1,
+        ];
+        candidate_ledgers.sort_unstable();
+
+        let mut prev = None;
+        for ledger in candidate_ledgers {
+            if prev == Some(ledger) {
+                continue;
+            }
+            prev = Some(ledger);
+            assert_window_boundaries_for_case(start, bet_w, run_w, buf, ledger);
+        }
+    }
+}
+
+mod proptest_windows {
+    extern crate std;
+
+    use super::assert_window_boundaries_for_case;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// Property test over `(start_ledger, bet_window, extra_run, close_buffer, ledger_offset)`:
+        /// verifies `BettingClosed` vs `RoundEnded` vs `InvalidRevealWindow` vs `Ok`
+        /// and zero storage/pool mutation on every rejected call.
+        #[test]
+        fn proptest_window_boundaries_close_buffer_and_reveal(
+            start_ledger in 0u32..500,
+            bet_window in 2u32..40,
+            extra_run in 1u32..40,
+            close_buffer in 0u32..45,
+            ledger_offset in 0u32..90,
+        ) {
+            let run_window = bet_window + extra_run;
+            let ledger = start_ledger + ledger_offset;
+            assert_window_boundaries_for_case(
+                start_ledger,
+                bet_window,
+                run_window,
+                close_buffer,
+                ledger,
+            );
+        }
+    }
+}
