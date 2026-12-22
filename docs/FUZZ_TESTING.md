@@ -22,6 +22,14 @@ Runs 100 sequences of up to 60 actions for deep state exploration. Unless `SEED`
 FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle
 ```
 
+Both modes generate from the same action set, including the insurance-fund actions described [below](#insurance-fund-invariants). Extended mode runs longer sequences, so insurance configuration, accruals, withdrawals and covered cancels interleave with resolve, cancel, void and finalize in many more orders. A short local extended run is a quick way to soak the insurance paths before pushing:
+
+```bash
+FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture
+```
+
+The run prints an `Insurance action coverage` line showing how often each insurance path ran.
+
 ---
 
 ## Failure Reproduction & Seed Replay
@@ -84,7 +92,38 @@ The harness checks these invariants after every dispute action:
 8. **Rejected Dispute Actions Are Inert**: a void at or after the deadline, a finalize before it, a call while paused, or a call on an unknown round fails without changing any balance, pending amount, fund or staged outcome. A dispute call can only succeed on the side of the deadline that allows it.
 9. **Dispute Window Bounds**: `set_dispute_ledgers` above `MAX_DISPUTE_LEDGERS` is rejected and leaves the window unchanged.
 
-Cases 0 and 1 begin with a fixed prologue, `StageRound` then `VoidRound` for case 0 and `StageRound` then `FinalizeRound` for case 1, so every run reaches both success paths. The harness prints a `Dispute action coverage` line. In fast mode the test fails if any dispute path (staged, voided, finalized, rejected void, rejected finalize) was never exercised.
+Cases 0 and 1 begin with a fixed prologue, `StageRound` then `VoidRound` for case 0 and `StageRound` then `FinalizeRound` for case 1, so every run reaches both success paths. Case 2's prologue (see below) also makes an early finalize and a late void, so the rejected paths are reached whatever the seed. The harness prints a `Dispute action coverage` line. In fast mode the test fails if any dispute path (staged, voided, finalized, rejected void, rejected finalize) was never exercised.
+
+### Insurance-fund invariants
+
+The insurance fund (`InsFundBal`) receives a share of every protocol fee and pays out in two ways: withdrawals through the governance dual-approval pipeline (`GovAction::WithdrawInsuranceFund`) and coverage on eligible cancellations. These actions exercise it:
+
+| Action | What it does |
+|---|---|
+| `ConfigureInsurance { split_bps, coverage_bps, events_mask }` | Sets the fee split, the coverage rate and the eligible-event whitelist (bit `n` whitelists `InsuranceEvent` discriminant `n`). Out-of-range values are generated on purpose. If no protocol fee is set, it first seeds one (500 bps) in storage. The public fee setter is timelocked, and `tests/insurance.rs` seeds the fee the same way. |
+| `AccrueViaResolve { up_amount, down_amount, price_up }` | Stages a funded round, then closes its dispute window and finalizes it in the same step, so its fee is collected and split into the fund. |
+| `AttemptWithdraw { authorized, actor_idx, amount_bps, overdraw }` | Withdraws from the fund to a harness user. The first call installs a second governor (`set_gov_approver`). With `authorized = false`, an outsider tries to propose, approve and execute, and the admin tries the direct single-key `withdraw_insurance_fund`. With `authorized = true`, one governor proposes and the other approves and executes. The amount is `amount_bps` of the fund, or more than the fund holds with `overdraw`. |
+| `CancelRound { reason }` | Cancels the active round with reason 0 (generic) or 1 to 3 (oracle outage, oracle deviation, fallback refund). Reasons 1 to 3 pay coverage when the matching event is whitelisted and `coverage_bps > 0`. |
+
+Once a governor is installed, the single-key `pause_contract` and `unpause_contract` are refused, so `TogglePause` switches to governance `PauseProtocol` / `UnpauseProtocol`.
+
+The harness keeps a per-run ledger of the fund. `accrued` is the sum of fee-split credits, `withdrawn` is the sum of successful dual-control withdrawals and `paid_out` is the sum of coverage paid on cancels. After every step it checks:
+
+10. **Insurance Fund Solvency**: `0 <= fund == accrued - withdrawn - paid_out <= accrued - withdrawn`. The fund may only fall through a withdrawal or a coverage payout that the action verified. A fall of any other kind fails the run.
+11. **Insurance Split Accrual**: any credit to the fund fits within the split of the fee collected in that step: `Δfund * 10_000 <= (Δtreasury + Δfund) * split_bps`, and a credit with the split at 0 fails. `AccrueViaResolve` collects exactly one fee, so it must credit exactly `floor(fee * split_bps / 10_000)`.
+12. **Insurance Withdrawal Dual-Control**: an outsider's propose, approve and execute each fail with `GovUnauthorized`. The direct `withdraw_insurance_fund` also fails with `GovUnauthorized` once a governor is installed. In every one of these cases the fund and the recipient stay unchanged. A proposal cannot be executed before the second governor approves it, and its proposer cannot approve it. Both attempts fail with `GovInvalidState`. An approved withdrawal moves exactly `amount` from the fund to the recipient and marks the proposal `Executed`. If `amount` exceeds the fund, it fails with `InsuranceInsufficientFund` and changes nothing.
+13. **Insurance Payout Solvency**: a cancel pays coverage only on success, for a whitelisted reason with `coverage_bps > 0`. The payout is never more than the fund held or more than `pot * coverage_bps / 10_000`.
+14. **Insurance Config Bounds**: a split above `MAX_INSURANCE_SPLIT_BPS` (50%) or coverage above `MAX_INSURANCE_COVERAGE_BPS` (100%) fails with `InsuranceInvalidSplit`. While the contract is paused, every insurance setter fails with `ContractPaused`. A rejected setter leaves its value unchanged.
+
+Case 2 begins with a fixed prologue that runs every insurance path in order:
+
+1. An invalid `ConfigureInsurance`, then a valid one.
+2. A staged round, with an early finalize (rejected), a late void (rejected) and a finalize that accrues.
+3. `AccrueViaResolve`.
+4. An unauthorized withdrawal, an overdrawn one and a successful dual-control withdrawal.
+5. A round that is cancelled with a whitelisted reason, which pays coverage.
+
+In fast mode the test fails if any of these paths was never exercised: configured, invalid config rejected, accrual, exact accrual, unauthorized rejected, withdrawal, overdraw rejected and payout.
 
 ---
 
