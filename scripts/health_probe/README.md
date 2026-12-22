@@ -119,13 +119,14 @@ CONTRACT_ID="CDLZFC3SYJYDZT7K67VZ..."
 CONTRACT_ID="${1:?}"
 OUTFILE="${2:-/var/lib/prometheus/node-exporter/xelma_health.prom}"
 
-JSON=$(scripts/health_probe/health_probe.sh "$CONTRACT_ID" --json 2>/dev/null) || true
+JSON=$(scripts/health_probe/health_probe.sh "$CONTRACT_ID" --json 2>/dev/null) && EXIT_CODE=0 || EXIT_CODE=$?
+echo "xelma_health_exit_code $EXIT_CODE" > "$OUTFILE"
 if [[ -z "$JSON" ]]; then
-  echo "xelma_health_up 0" > "$OUTFILE"
+  echo "xelma_health_up 0" >> "$OUTFILE"
   exit 0
 fi
 
-echo "xelma_health_up 1" > "$OUTFILE"
+echo "xelma_health_up 1" >> "$OUTFILE"
 echo "xelma_health_code $(echo "$JSON" | jq '.health.code')" >> "$OUTFILE"
 echo "xelma_health_oracle_live $(echo "$JSON" | jq '.oracle.live | if . then 1 else 0 end')" >> "$OUTFILE"
 echo "xelma_health_has_active_round $(echo "$JSON" | jq '.round.active | if . then 1 else 0 end')" >> "$OUTFILE"
@@ -191,6 +192,15 @@ groups:
           summary: "Xelma round is stale for {{ $labels.instance }}"
           description: "Round has passed its end-ledger but has not been resolved."
 
+      - alert: XelmaProtocolClaimsOnly
+        expr: xelma_health_code == 6
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Xelma contract {{ $labels.instance }} is in ClaimsOnly mode"
+          description: "RuntimeMode::ClaimsOnly is active (health_probe exit 1). Bets/reveals are blocked; claims and settlement remain allowed."
+
       - alert: XelmaHealthProbeDown
         expr: xelma_health_up == 0
         for: 2m
@@ -200,7 +210,17 @@ groups:
           summary: "Xelma health probe failed for {{ $labels.instance }}"
 ```
 
+### Sample Grafana Unified Alerting rules (Issue #1007)
+
+Provisioning-ready sample Grafana alert rules (covering `health_probe.sh` WARN/CRIT/UNKNOWN exits and explicit `ClaimsOnly` / `FullyPaused` status-code mappings) are committed at:
+
+- [`scripts/health_probe/grafana-alerts.sample.yaml`](./grafana-alerts.sample.yaml) — Environment-agnostic Grafana alerting template (no secrets, webhook URLs, or real contract IDs; replace `<PROMETHEUS_DATASOURCE_UID>` and tune `for` windows per environment).
+- [`docs/OPS_GRAFANA_ALERTS.md`](../../docs/OPS_GRAFANA_ALERTS.md) — Status-code mapping, `ClaimsOnly` vs. `FullyPaused` keeper response, and provisioning guide.
+
 ## Related
+
+- [`scripts/health_probe/grafana-alerts.sample.yaml`](./grafana-alerts.sample.yaml) — Sample Grafana Unified Alerting rules
+- [`docs/OPS_GRAFANA_ALERTS.md`](../../docs/OPS_GRAFANA_ALERTS.md) — Protocol health Grafana alerting guide
 
 - [`contracts/src/admin.rs`](../contracts/src/admin.rs) — `get_protocol_health()` implementation
 - [`contracts/src/types.rs`](../contracts/src/types.rs) — `ProtocolHealthStatus` struct definition

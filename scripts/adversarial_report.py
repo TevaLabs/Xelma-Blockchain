@@ -30,6 +30,8 @@ TEST_TO_SCENARIO = {
     "test_exposure_cap_boundary_attack_blocked": "exposure_cap_boundary",
     "test_double_claim_attack_idempotent": "double_claim_attack",
     "test_mode_confusion_updown_in_precision_blocked": "mode_confusion_updown_in_precision",
+    "test_dispute_repeated_void_round_economic_grief": "dispute_repeated_void_grief",
+    "test_dispute_void_round_precision_refund_and_insurance_isolation": "dispute_void_precision_grief",
 }
 
 
@@ -130,6 +132,7 @@ def to_markdown(report: dict) -> str:
             "",
             "- **exposure_cap_boundary**: per-user cap bypassable via sybil addresses (accepted).",
             "- **oracle_heartbeat_griefing**: admin heartbeat override is the recovery path.",
+            "- **dispute_repeated_void_grief / dispute_void_precision_grief**: permissionless unbonded `void_round` allows free-option griefing and fee/insurance accrual starvation while `dispute_ledgers > 0` (accepted).",
             "",
         ]
     )
