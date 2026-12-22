@@ -787,6 +787,52 @@ pub fn reveal_prediction(
     Ok(())
 }
 
+/// Computes `(cashout, forfeit)` for an early cash-out using overflow-free
+/// checked arithmetic so large stakes never spuriously return `Overflow` when
+/// `stake * penalty_bps` would exceed `i128::MAX` even though the scaled
+/// result fits in `i128`.
+///
+/// Exact identity for all `stake > 0` and `0 < penalty_bps <= BPS_DENOMINATOR`:
+/// - `forfeit = floor(stake * penalty_bps / 10_000)`
+/// - `cashout = stake - forfeit`
+/// - `cashout + forfeit == stake`
+pub(crate) fn compute_early_cashout(
+    stake: i128,
+    penalty_bps: u32,
+) -> Result<(i128, i128), ContractError> {
+    if stake <= 0 {
+        return Err(ContractError::InvalidBetAmount);
+    }
+    let penalty_bps_i128 = penalty_bps as i128;
+    if penalty_bps_i128 <= 0 || penalty_bps_i128 > BPS_DENOMINATOR {
+        return Err(ContractError::EarlyCashoutDisabled);
+    }
+
+    // Decompose `stake = q * BPS_DENOMINATOR + r` so neither intermediate
+    // product can overflow `i128` for any `stake` in `1..=i128::MAX` and
+    // `penalty_bps` in `1..=BPS_DENOMINATOR`.
+    let q = stake
+        .checked_div(BPS_DENOMINATOR)
+        .ok_or(ContractError::Overflow)?;
+    let r = stake
+        .checked_rem(BPS_DENOMINATOR)
+        .ok_or(ContractError::Overflow)?;
+    let forfeit_q = q
+        .checked_mul(penalty_bps_i128)
+        .ok_or(ContractError::Overflow)?;
+    let forfeit_r = r
+        .checked_mul(penalty_bps_i128)
+        .ok_or(ContractError::Overflow)?
+        .checked_div(BPS_DENOMINATOR)
+        .ok_or(ContractError::Overflow)?;
+    let forfeit = forfeit_q
+        .checked_add(forfeit_r)
+        .ok_or(ContractError::Overflow)?;
+    let cashout = stake.checked_sub(forfeit).ok_or(ContractError::Overflow)?;
+
+    Ok((cashout, forfeit))
+}
+
 /// Early cash-out during the Running phase for UpDown rounds.
 ///
 /// **Design**: Default-off. The admin must configure `EarlyCashoutBps` to a
@@ -864,16 +910,10 @@ pub fn cash_out_early(env: Env, user: Address) -> Result<(), ContractError> {
         return Err(ContractError::InvalidBetAmount);
     }
 
-    // Calculate forfeited amount and cashout
-    let penalty_bps_i128 = penalty_bps as i128;
-    let forfeit = stake
-        .checked_mul(penalty_bps_i128)
-        .ok_or(ContractError::Overflow)?
-        / BPS_DENOMINATOR;
-
-    // If forfeit rounds down to zero (very small stake relative to penalty),
-    // user gets full refund — still remove position from pool.
-    let cashout = stake.checked_sub(forfeit).ok_or(ContractError::Overflow)?;
+    // Calculate forfeited amount and cashout using overflow-free checked math.
+    // If forfeit rounds down to zero (e.g. 1-stroop stake), user gets full
+    // refund and position is still removed from the pool.
+    let (cashout, forfeit) = compute_early_cashout(stake, penalty_bps)?;
 
     // Deduct full stake from the appropriate pool
     match position.side {
