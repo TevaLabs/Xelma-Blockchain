@@ -352,9 +352,14 @@ jobs:
         run: npm run test:vitest
 
   e2e-smoke:
-    name: E2E Smoke (local Soroban RPC)
+    name: E2E Smoke (local Soroban RPC, ${{ matrix.mode }})
     runs-on: ubuntu-latest
     needs: contract-build
+    strategy:
+      # Each mode exercises a distinct auth/settlement path; report both.
+      fail-fast: false
+      matrix:
+        mode: [updown, precision]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -371,17 +376,31 @@ jobs:
           name: contract-wasm
           path: target/wasm32v1-none/release/
 
+      - name: Verify wasm32v1-none artifact
+        run: |
+          WASM=target/wasm32v1-none/release/xelma_contract.wasm
+          if [ ! -s "$WASM" ]; then
+            echo "::error::wasm32v1-none artifact missing or empty at $WASM"
+            exit 1
+          fi
+          ls -lh "$WASM"
+
       # Boots a real local Soroban network (stellar/quickstart, via
-      # `stellar container start`) and drives one full round through
-      # initialize -> mint -> create_round -> place_bet -> resolve_round ->
-      # claim_winnings against the *actual WASM built in this run*
-      # asserting balances and on-chain events. This is the thing that unit
-      # tests under contracts/src/tests/ (in-process via testutils) cannot
-      # catch: real deploy validation, transaction auth, and RPC
-      # integration. See scripts/e2e_smoke.sh for details and local
-      # reproduction steps.
-      - name: Run full round-lifecycle smoke test against a local Soroban RPC
+      # `stellar container start`) and drives one full round against the
+      # *actual WASM built in this run*, asserting balances and on-chain
+      # events:
+      #   updown:    initialize -> mint -> create_round(0) -> place_bet ->
+      #              resolve_round -> claim_winnings
+      #   precision: initialize -> mint x2 -> create_round(1) ->
+      #              place_precision_prediction + commit_prediction ->
+      #              reveal_prediction -> resolve_round -> claim_winnings
+      # This is the thing that unit tests under contracts/src/tests/
+      # (in-process via testutils) cannot catch: real deploy validation,
+      # transaction auth, commit/reveal hashing and RPC integration. See
+      # scripts/e2e_smoke.sh for details and local reproduction steps.
+      - name: Run ${{ matrix.mode }} round-lifecycle smoke test against a local Soroban RPC
         env:
+          MODE: ${{ matrix.mode }}
           WASM_PATH: ${{ github.workspace }}/target/wasm32v1-none/release/xelma_contract.wasm
         run: ./scripts/e2e_smoke.sh
 
