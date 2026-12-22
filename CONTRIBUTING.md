@@ -72,6 +72,20 @@ sent back for detail before they are picked up.
 
 Before opening a PR, consult [`docs/CONTRIBUTOR_TASK_MATRIX.md`](./docs/CONTRIBUTOR_TASK_MATRIX.md) for task-type-specific test and evidence requirements.
 
+## Build the WASM correctly
+
+Use the Soroban-compatible target and a `cdylib`-only release build (matches CI; avoids deploy/size failures):
+
+```bash
+cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked
+```
+
+- **Do not** use `--target wasm32-unknown-unknown`. On current Rust toolchains it emits WASM `reference-types`, which the Soroban host rejects at deploy time.
+- **Do not** use plain `cargo build` or omit `--crate-type=cdylib` for the release artifact. The crate declares `rlib` + `cdylib`; building both in one pass roughly doubles the deployed WASM size and can blow local-network upload/resource budgets.
+- Output: `target/wasm32v1-none/release/xelma_contract.wasm`
+
+Check size locally with [`scripts/check_wasm_size.sh`](./scripts/check_wasm_size.sh) (budget policy: [`docs/wasm-size-budget.md`](./docs/wasm-size-budget.md); deploy context: [`docs/DEPLOYMENT_RUNBOOK.md`](./docs/DEPLOYMENT_RUNBOOK.md)).
+
 ## Optional pre-commit hooks
 
 This repository ships an optional pre-commit hook configuration to catch trivial
