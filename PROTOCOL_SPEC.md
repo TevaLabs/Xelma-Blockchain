@@ -179,8 +179,10 @@ deterministically and no dust is intentionally lost.
 
 Evidence:
 - Code: `_resolve_updown_mode`, `_resolve_precision_mode`, refund helpers.
-- Tests: `resolution.rs`, `property_invariants.rs`,
-  `storage_benchmarks.rs::bench_large_round_resolves_correctly`,
+- Tests: `resolution.rs`, `property_invariants.rs`
+  (`side_pool_sum_equals_accepted_stakes` pins
+  `pool_up + pool_down == sum of accepted stakes` over random bet sequences,
+  including rejected bets), `storage_benchmarks.rs::bench_large_round_resolves_correctly`,
   `conservation.rs` rows 9–10 (all-unrevealed refund and mixed-reveal
   forfeit exact conservation).
 
