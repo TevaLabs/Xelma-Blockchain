@@ -628,3 +628,130 @@ fn golden_insurance_coverage_on_eligible_cancel() {
     assert_eq!((rid, distributed, fund), (round_id, 4_0000000, 96_0000000));
     assert_eq!(ctx.client.get_insurance_fund_balance(), 96_0000000);
 }
+
+// ─── Constitution (Issue #363) ───────────────────────────────────────────────
+
+#[test]
+fn golden_const_establish() {
+    let ctx = setup();
+    ctx.client.establish_constitution(&10u32, &50u32, &true);
+
+    let data =
+        assert_topic_sequence(&ctx, &[(symbol_short!("const"), symbol_short!("estab"))]);
+    // (veto_window_ledgers, timelock_ledgers, dual_approval_required)
+    let (veto, timelock, dual): (u32, u32, bool) = decode(&ctx.env, &data[0]);
+    assert_eq!((veto, timelock, dual), (10u32, 50u32, true));
+}
+
+#[test]
+fn golden_const_amend_and_veto() {
+    let ctx = setup();
+    // veto_window=20, timelock=100 so both deadlines are deterministic from ledger 1_000
+    ctx.client.establish_constitution(&20u32, &100u32, &false);
+    let now = ctx.env.ledger().sequence();
+    let param = sym(&ctx.env, "fee_bps");
+
+    let id = ctx.client.propose_amendment(&ctx.admin, &param, &500i128);
+    let data =
+        assert_topic_sequence(&ctx, &[(symbol_short!("const"), symbol_short!("amend"))]);
+    // (amendment_id, proposer, parameter_name, veto_deadline, activation_deadline)
+    let (aid, proposer, pname, veto_dl, actv_dl): (u64, Address, Symbol, u32, u32) =
+        decode(&ctx.env, &data[0]);
+    assert_eq!(aid, id);
+    assert_eq!(proposer, ctx.admin);
+    assert_eq!(pname, param);
+    assert_eq!(veto_dl, now + 20);
+    assert_eq!(actv_dl, now + 20 + 100);
+
+    // Veto while still inside the veto window.
+    ctx.client.veto_amendment(&ctx.admin, &id);
+    let data =
+        assert_topic_sequence(&ctx, &[(symbol_short!("const"), symbol_short!("vetoed"))]);
+    // (amendment_id, vetoer)
+    let (aid, vetoer): (u64, Address) = decode(&ctx.env, &data[0]);
+    assert_eq!((aid, vetoer), (id, ctx.admin.clone()));
+}
+
+#[test]
+fn golden_const_activate() {
+    let ctx = setup();
+    // veto_window=0 means veto_deadline == now; timelock=1 so we need ledger > now+1
+    ctx.client.establish_constitution(&0u32, &1u32, &false);
+    let param = sym(&ctx.env, "max_stake");
+    let id = ctx.client.propose_amendment(&ctx.admin, &param, &1_000_0000000i128);
+
+    // Advance past activation_deadline (now + 0 + 1 = 1_001)
+    ctx.env
+        .ledger()
+        .with_mut(|li| li.sequence_number = 1_002);
+    let activation_ledger = ctx.env.ledger().sequence();
+
+    ctx.client.activate_amendment(&ctx.admin, &id);
+    let data =
+        assert_topic_sequence(&ctx, &[(symbol_short!("const"), symbol_short!("actv"))]);
+    // (amendment_id, activator, ledger)
+    let (aid, activator, ledger): (u64, Address, u32) = decode(&ctx.env, &data[0]);
+    assert_eq!((aid, activator, ledger), (id, ctx.admin.clone(), activation_ledger));
+}
+
+// ─── Protocol fee withdrawal ──────────────────────────────────────────────────
+
+fn seed_treasury(ctx: &Ctx, amount: i128) {
+    ctx.env.as_contract(&ctx.contract_id, || {
+        ctx.env
+            .storage()
+            .persistent()
+            .set(&DataKeyCore::ProtocolFeeTreasury, &amount);
+    });
+}
+
+/// Direct `withdraw_protocol_fee` path: single `("protocol","fee_with")` event.
+#[test]
+fn golden_protocol_fee_withdraw_direct() {
+    let ctx = setup();
+    seed_treasury(&ctx, 50_0000000);
+
+    let recipient = Address::generate(&ctx.env);
+    ctx.client.withdraw_protocol_fee(&recipient, &50_0000000);
+
+    let data = assert_topic_sequence(
+        &ctx,
+        &[(sym(&ctx.env, "protocol"), symbol_short!("fee_with"))],
+    );
+    // (recipient, amount, new_treasury)
+    let (to, amount, new_t): (Address, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!((to, amount, new_t), (recipient, 50_0000000, 0));
+}
+
+/// Governance `WithdrawProtocolFee` path: `("protocol","fee_with")` fires first
+/// then `("gov","executed")` with action_code 3.
+#[test]
+fn golden_protocol_fee_withdraw_via_governance() {
+    let ctx = setup();
+    seed_treasury(&ctx, 30_0000000);
+    let approver = Address::generate(&ctx.env);
+    ctx.client.set_gov_approver(&approver);
+
+    let recipient = Address::generate(&ctx.env);
+    let id = ctx.client.propose_gov_action(
+        &ctx.admin,
+        &GovAction::WithdrawProtocolFee(recipient.clone(), 30_0000000),
+        &None,
+    );
+    ctx.client.approve_gov_proposal(&approver, &id);
+    ctx.client.execute_gov_proposal(&ctx.admin, &id);
+
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (sym(&ctx.env, "protocol"), symbol_short!("fee_with")),
+            (symbol_short!("gov"), symbol_short!("executed")),
+        ],
+    );
+    // ("protocol","fee_with"): (recipient, amount, new_treasury)
+    let (to, amount, new_t): (Address, i128, i128) = decode(&ctx.env, &data[0]);
+    assert_eq!((to, amount, new_t), (recipient, 30_0000000, 0));
+    // ("gov","executed"): (proposal_id, executor, action_code=3)
+    let (pid, executor, action_code): (u64, Address, u32) = decode(&ctx.env, &data[1]);
+    assert_eq!((pid, executor, action_code), (id, ctx.admin.clone(), 3u32));
+}
