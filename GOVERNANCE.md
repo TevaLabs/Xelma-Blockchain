@@ -34,6 +34,9 @@ Only maintainers listed for contract and workflow paths may approve release-impa
 
 The contract has two governance mechanisms. Both accept only the two
 authorized keys: the admin and the secondary approver (`set_gov_approver`).
+The admin and the governance approver must be distinct keys: `set_gov_approver`
+rejects the current admin address with `GovUnauthorized` (code 83), so dual
+control cannot collapse into a single key.
 
 ### Dual-approval proposals (Issue #272)
 
@@ -71,7 +74,7 @@ Known gaps:
 | 80   | `ProposalNotFound` | Unknown proposal or amendment id.                                                   |
 | 81   | `ProposalExpired`  | Approving or executing a proposal past `expires_at_ledger`.                         |
 | 82   | `GovInvalidState`  | Wrong state or timing: self-approval, executing without an approval, vetoing after the window, activating before the timelock, acting on a terminal amendment, or proposing before a constitution exists. |
-| 83   | `GovUnauthorized`  | Caller is neither the admin nor the approver.                                       |
+| 83   | `GovUnauthorized`  | Caller is neither the admin nor the approver, or `set_gov_approver` names the current admin address. |
 
 Events are documented in [docs/EVENT_SCHEMA.md](docs/EVENT_SCHEMA.md)
 (`"gov"` and `"const"` sections). Run the suite with:
