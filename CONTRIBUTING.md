@@ -72,6 +72,29 @@ sent back for detail before they are picked up.
 
 Before opening a PR, consult [`docs/CONTRIBUTOR_TASK_MATRIX.md`](./docs/CONTRIBUTOR_TASK_MATRIX.md) for task-type-specific test and evidence requirements.
 
+## SPDX license headers
+
+Rust source files in `contracts/` and `replay-engine/` must include an SPDX
+license identifier comment within their first five lines. Generated build
+output and test snapshots are excluded. CI checks this before running Rust tests.
+
+From the repository root:
+
+```bash
+# Check headers without modifying source files (non-zero exit if missing)
+bash scripts/add_spdx_headers.sh --check
+
+# Add the default MIT header to files that are missing one
+bash scripts/add_spdx_headers.sh
+
+# Verify again before committing
+bash scripts/add_spdx_headers.sh --check
+```
+
+The fix command preserves existing headers and is safe to run repeatedly.
+Review and commit the header changes together with your source changes.
+
+
 ## Optional pre-commit hooks
 
 This repository ships an optional pre-commit hook configuration to catch trivial
