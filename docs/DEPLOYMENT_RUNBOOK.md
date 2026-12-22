@@ -63,6 +63,7 @@ The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.
 - Contract events for round creation, config updates, and settlement.
 - Admin and oracle role access.
 - Contract pause status and any rejected actions.
+- Protocol health probe (`scripts/health_probe/health_probe.sh`) WARN/CRIT exits and sample Grafana alert rules ([`docs/OPS_GRAFANA_ALERTS.md`](./OPS_GRAFANA_ALERTS.md), [`scripts/health_probe/grafana-alerts.sample.yaml`](../scripts/health_probe/grafana-alerts.sample.yaml)).
 - Ledger-level errors in the oracle and operator tooling.
 
 ## 4. Rollback and incident response

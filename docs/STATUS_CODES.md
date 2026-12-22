@@ -277,6 +277,8 @@ switch (roundStatus) {
 ## Related
 
 - [`ROUND_LIFECYCLE.md`](../ROUND_LIFECYCLE.md) — Round lifecycle invariants and resolution logic.
+- [`docs/OPS_GRAFANA_ALERTS.md`](OPS_GRAFANA_ALERTS.md) — Sample Grafana alerts mapped to `ProtocolHealthStatus` and `RuntimeMode`.
+- [`scripts/health_probe/README.md`](../scripts/health_probe/README.md) — Protocol health probe CLI and Prometheus/Grafana integration.
 - [`docs/EVENT_SCHEMA.md`](EVENT_SCHEMA.md) — On-chain events emitted at each lifecycle transition.
 - [`contracts/src/types.rs`](../contracts/src/types.rs) — Rust enum definitions.
 - [`bindings/src/index.ts`](../bindings/src/index.ts) — TypeScript bindings.

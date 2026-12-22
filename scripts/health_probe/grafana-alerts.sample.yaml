@@ -1,0 +1,306 @@
+# SPDX-License-Identifier: MIT
+# Sample Grafana Unified Alerting rules for Xelma protocol health (Issue #1007).
+#
+# DISCLAIMER:
+#   These alert rules are environment-agnostic SAMPLES intended as a starting
+#   point for testnet and mainnet operators. They contain NO secrets, webhook
+#   URLs, API tokens, or environment-specific contract IDs.
+#   Before provisioning into Grafana:
+#     1. Replace `<PROMETHEUS_DATASOURCE_UID>` with your Prometheus datasource UID.
+#     2. Configure your own notification policies / contact points in Grafana.
+#     3. Tune evaluation intervals and `for` durations to match your network
+#        (local, testnet, mainnet) and keeper SLOs.
+#
+# Status code & probe exit-code reference:
+#   - docs/STATUS_CODES.md
+#   - scripts/health_probe/README.md
+#   - docs/OPS_GRAFANA_ALERTS.md
+#
+# Expected Prometheus metrics (emitted by the textfile collector in
+# scripts/health_probe/README.md):
+#   - xelma_health_code       : ProtocolHealthStatus.status_code (0..7)
+#   - xelma_health_exit_code  : health_probe.sh exit code (0=OK, 1=WARN, 2=CRIT, 3=UNKNOWN)
+#   - xelma_health_up         : 1 if probe succeeded, 0 on RPC/CLI/parse failure
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: xelma-protocol-health
+    folder: Xelma Protocol Health
+    interval: 1m
+    rules:
+      # ── WARN (health_probe.sh exit 1) ───────────────────────────────────────
+
+      - uid: xelma-health-claims-only
+        title: XelmaProtocolClaimsOnly
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: warning
+          runtime_mode: ClaimsOnly
+          health_status_code: "6"
+          probe_exit_code: "1"
+        annotations:
+          summary: "Xelma protocol is in ClaimsOnly mode ({{ $labels.instance }})"
+          description: >-
+            get_protocol_health() returned status_code=6 (CLAIMS_ONLY,
+            RuntimeMode::ClaimsOnly, health_probe exit 1). New bets, reveals,
+            and round mutations are blocked; claims and settlement remain
+            allowed. Verify whether an incident pause is active and coordinate
+            with operators before resuming keepers.
+          runbook_url: "docs/OPS_GRAFANA_ALERTS.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_code == 6"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: xelma-health-oracle-stale
+        title: XelmaOracleStale
+        condition: C
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: warning
+          health_status_code: "2"
+          probe_exit_code: "1"
+        annotations:
+          summary: "Xelma oracle heartbeat is stale ({{ $labels.instance }})"
+          description: >-
+            get_protocol_health() returned status_code=2 (ORACLE_STALE,
+            health_probe exit 1). Oracle heartbeat exceeded the configured stale
+            threshold or reported offline. Check oracle keeper liveness.
+          runbook_url: "docs/ORACLE_OPERATOR_RUNBOOK.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_code == 2"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: xelma-health-round-stale
+        title: XelmaRoundStale
+        condition: C
+        for: 5m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: warning
+          health_status_code: "3"
+          probe_exit_code: "1"
+        annotations:
+          summary: "Xelma active round is past end_ledger ({{ $labels.instance }})"
+          description: >-
+            get_protocol_health() returned status_code=3 (ROUND_STALE,
+            health_probe exit 1). The active round has passed end_ledger and is
+            still unresolved. Check settlement keeper logs.
+          runbook_url: "docs/DEPLOYMENT_RUNBOOK.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_code == 3"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: xelma-health-probe-warn-exit
+        title: XelmaHealthProbeWarnExit
+        condition: C
+        for: 2m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: warning
+          probe_exit_code: "1"
+        annotations:
+          summary: "Xelma health_probe.sh exited WARN (code 1) on {{ $labels.instance }}"
+          description: >-
+            Catch-all rule for health_probe.sh exit code 1 (WARN), covering
+            status_code 2 (ORACLE_STALE), 3 (ROUND_STALE), and 6 (CLAIMS_ONLY).
+          runbook_url: "docs/OPS_GRAFANA_ALERTS.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_exit_code == 1"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      # ── CRIT (health_probe.sh exit 2) ───────────────────────────────────────
+
+      - uid: xelma-health-fully-paused
+        title: XelmaProtocolFullyPaused
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: critical
+          runtime_mode: FullyPaused
+          health_status_code: "1"
+          probe_exit_code: "2"
+        annotations:
+          summary: "Xelma protocol is FullyPaused ({{ $labels.instance }})"
+          description: >-
+            get_protocol_health() returned status_code=1 (PAUSED,
+            RuntimeMode::FullyPaused, health_probe exit 2). All mutations
+            including claims, betting, and settlement are blocked. Page the
+            incident lead immediately.
+          runbook_url: "docs/EMERGENCY_DRILL.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_code == 1"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      - uid: xelma-health-multiple-issues
+        title: XelmaMultipleHealthIssues
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: critical
+          health_status_code: "5"
+          probe_exit_code: "2"
+        annotations:
+          summary: "Xelma protocol reports MULTIPLE_ISSUES ({{ $labels.instance }})"
+          description: >-
+            get_protocol_health() returned status_code=5 (MULTIPLE_ISSUES,
+            health_probe exit 2). Two or more degradations are active
+            simultaneously (e.g. ClaimsOnly combined with ORACLE_STALE or
+            ROUND_STALE). Inspect --json output from health_probe.sh.
+          runbook_url: "docs/OPS_GRAFANA_ALERTS.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "xelma_health_code == 5"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
+
+      # ── UNKNOWN / Probe Failure (health_probe.sh exit 3) ────────────────────
+
+      - uid: xelma-health-probe-unknown
+        title: XelmaHealthProbeUnknownOrDown
+        condition: C
+        for: 2m
+        noDataState: Alerting
+        execErrState: Error
+        labels:
+          severity: critical
+          probe_exit_code: "3"
+        annotations:
+          summary: "Xelma health probe failed or returned UNKNOWN ({{ $labels.instance }})"
+          description: >-
+            health_probe.sh failed to query get_protocol_health()
+            (xelma_health_up == 0 or xelma_health_exit_code == 3). Check RPC
+            connectivity, stellar CLI availability, and collector cron logs.
+          runbook_url: "scripts/health_probe/README.md"
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: "<PROMETHEUS_DATASOURCE_UID>"
+            model:
+              expr: "(xelma_health_up == 0) or (xelma_health_exit_code == 3)"
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: "__expr__"
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+              refId: C
