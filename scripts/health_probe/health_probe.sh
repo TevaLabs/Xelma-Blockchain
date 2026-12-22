@@ -102,9 +102,9 @@ Environment:
   SOURCE_ID            Alias for --source  (overridden by CLI flag)
 
 Exit codes:
-  0  OK     — HEALTHY or NO_ACTIVE_ROUND (protocol nominal / idle)
-  1  WARN   — ORACLE_STALE or ROUND_STALE (attention needed soon)
-  2  CRIT   — PAUSED or MULTIPLE_ISSUES (immediate operator action required)
+  0  OK     — HEALTHY (0) or NO_ACTIVE_ROUND (4) (protocol nominal / idle)
+  1  WARN   — ORACLE_STALE (2), ROUND_STALE (3), or CLAIMS_ONLY (6) (attention needed soon)
+  2  CRIT   — PAUSED (1) or MULTIPLE_ISSUES (5) (immediate operator action required)
   3  UNKNOWN — Prerequisite missing or contract unreachable
 
 Sample alerts (Prometheus-style):
