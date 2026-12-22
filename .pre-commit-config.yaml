@@ -18,3 +18,17 @@ repos:
         language: system
         types: [rust]
         pass_filenames: false
+      # Docs drift gates (issue #956) — same checks as CI's `docs-drift` job.
+      # Optional locally: needs node and python3 on PATH.
+      - id: docs-drift-wallet-errors
+        name: wallet error guide covers every ContractError
+        entry: node scripts/check-doc-drift.js
+        language: system
+        files: ^(contracts/src/errors\.rs|docs/WALLET_ERROR_GUIDE\.md|scripts/check-doc-drift\.js)$
+        pass_filenames: false
+      - id: docs-drift-protocol-spec
+        name: PROTOCOL_SPEC.md documents every entrypoint and error
+        entry: python3 scripts/check_spec_drift.py
+        language: system
+        files: ^(contracts/src/(contract|errors)\.rs|PROTOCOL_SPEC\.md|scripts/check_spec_drift\.py)$
+        pass_filenames: false

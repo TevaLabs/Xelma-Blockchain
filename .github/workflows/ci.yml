@@ -352,9 +352,14 @@ jobs:
         run: npm run test:vitest
 
   e2e-smoke:
-    name: E2E Smoke (local Soroban RPC)
+    name: E2E Smoke (local Soroban RPC, ${{ matrix.mode }})
     runs-on: ubuntu-latest
     needs: contract-build
+    strategy:
+      # Each mode exercises a distinct auth/settlement path; report both.
+      fail-fast: false
+      matrix:
+        mode: [updown, precision]
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -371,17 +376,31 @@ jobs:
           name: contract-wasm
           path: target/wasm32v1-none/release/
 
+      - name: Verify wasm32v1-none artifact
+        run: |
+          WASM=target/wasm32v1-none/release/xelma_contract.wasm
+          if [ ! -s "$WASM" ]; then
+            echo "::error::wasm32v1-none artifact missing or empty at $WASM"
+            exit 1
+          fi
+          ls -lh "$WASM"
+
       # Boots a real local Soroban network (stellar/quickstart, via
-      # `stellar container start`) and drives one full round through
-      # initialize -> mint -> create_round -> place_bet -> resolve_round ->
-      # claim_winnings against the *actual WASM built in this run*
-      # asserting balances and on-chain events. This is the thing that unit
-      # tests under contracts/src/tests/ (in-process via testutils) cannot
-      # catch: real deploy validation, transaction auth, and RPC
-      # integration. See scripts/e2e_smoke.sh for details and local
-      # reproduction steps.
-      - name: Run full round-lifecycle smoke test against a local Soroban RPC
+      # `stellar container start`) and drives one full round against the
+      # *actual WASM built in this run*, asserting balances and on-chain
+      # events:
+      #   updown:    initialize -> mint -> create_round(0) -> place_bet ->
+      #              resolve_round -> claim_winnings
+      #   precision: initialize -> mint x2 -> create_round(1) ->
+      #              place_precision_prediction + commit_prediction ->
+      #              reveal_prediction -> resolve_round -> claim_winnings
+      # This is the thing that unit tests under contracts/src/tests/
+      # (in-process via testutils) cannot catch: real deploy validation,
+      # transaction auth, commit/reveal hashing and RPC integration. See
+      # scripts/e2e_smoke.sh for details and local reproduction steps.
+      - name: Run ${{ matrix.mode }} round-lifecycle smoke test against a local Soroban RPC
         env:
+          MODE: ${{ matrix.mode }}
           WASM_PATH: ${{ github.workspace }}/target/wasm32v1-none/release/xelma_contract.wasm
         run: ./scripts/e2e_smoke.sh
 
@@ -399,6 +418,51 @@ jobs:
 
       - name: Check Rust <> TypeScript <> docs error enum parity
         run: node bindings/src/parity.js
+
+  # Fails when contract errors or entrypoints are added/renamed without
+  # updating docs/WALLET_ERROR_GUIDE.md and PROTOCOL_SPEC.md (issue #956).
+  docs-drift:
+    name: Docs Drift (wallet error guide + protocol spec)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Wallet error guide covers every ContractError code
+        run: node scripts/check-doc-drift.js
+
+      - name: Protocol spec documents every entrypoint and error
+        run: python3 scripts/check_spec_drift.py
+
+      # Negative control: prove the gate actually trips on drift, so a
+      # silently broken parser can't turn this job into a no-op.
+      - name: Negative control (removing a documented token must fail)
+        run: |
+          set -u
+          sed -i '/^| `0x08` | 8 |/d' docs/WALLET_ERROR_GUIDE.md
+          if node scripts/check-doc-drift.js; then
+            echo "::error::check-doc-drift.js did not detect a removed error row"
+            exit 1
+          fi
+          git checkout -- docs/WALLET_ERROR_GUIDE.md
+
+          sed -i 's/`withdraw_insurance_fund`/withdraw_insurance_fund/g' PROTOCOL_SPEC.md
+          if python3 scripts/check_spec_drift.py; then
+            echo "::error::check_spec_drift.py did not detect a removed entrypoint"
+            exit 1
+          fi
+          git checkout -- PROTOCOL_SPEC.md
+          echo "Both drift checks fail on intentional token removal."
 
   coverage:
     name: Code Coverage

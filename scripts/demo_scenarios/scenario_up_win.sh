@@ -42,6 +42,8 @@ invoke "$ADMIN_ID" create_round --start_price "$START_PRICE" --mode 0
 
 ROUND_JSON="$(read_only "$ADMIN_ID" get_active_round)"
 ROUND_START_LEDGER="$(echo "$ROUND_JSON" | jq -r '.start_ledger')"
+# Archives are keyed by the monotonic Round.round_id, not start_ledger.
+ROUND_ID="$(echo "$ROUND_JSON" | jq -r '.round_id')"
 ROUND_END_LEDGER="$(echo "$ROUND_JSON" | jq -r '.end_ledger')"
 echo "active round: start_ledger=$ROUND_START_LEDGER end_ledger=$ROUND_END_LEDGER"
 
@@ -84,7 +86,7 @@ BOB_CLAIM="$(invoke "$BOB_ID" claim_winnings --user "$BOB_ADDR")"
 assert_pending_winnings_eq "$BOB_ADDR" 0 "Bob pending 0 after claim"
 
 # Round archive exists
-ARCHIVE="$(read_only "$ALICE_ID" get_archived_round --round_id "$ROUND_START_LEDGER")"
+ARCHIVE="$(read_only "$ALICE_ID" get_archived_round --round_id "$ROUND_ID")"
 if echo "$ARCHIVE" | jq -e '.status == "Resolved"' >/dev/null 2>&1; then
   ok "round archived with Resolved status"
 else

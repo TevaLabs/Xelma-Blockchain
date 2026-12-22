@@ -252,6 +252,7 @@ resolve_with_oracle() {
     --arg price "$final_price" \
     --argjson timestamp "$ts" \
     --argjson round_id "$round_start_ledger" \
+    --argjson nonce "$nonce" \
     --arg network_id "$NETWORK_ID_HEX" \
     --arg contract_addr "$CONTRACT_ID" \
     '{price: $price, timestamp: $timestamp, round_id: $round_id, nonce: $nonce, network_id: $network_id, contract_addr: $contract_addr, confidence: null}')"
