@@ -6,7 +6,7 @@
 //! expected defense holds (or documents accepted residual risk), and emits a
 //! structured `ADVERSARIAL_RESULT:` line for the report harness.
 //!
-//! ## Scenario catalog (13 scenarios)
+//! ## Scenario catalog (15 scenarios)
 //!
 //! | Scenario | Module | Defense | CI-critical |
 //! |----------|--------|---------|-------------|
@@ -23,10 +23,13 @@
 //! | Exposure cap boundary | `economic` | `ExposureCapExceeded` | |
 //! | Double-claim attack | `lifecycle` | Idempotent zero payout | |
 //! | Mode confusion | `lifecycle` | `WrongModeForPrediction` | |
+//! | Dispute repeated void grief (UpDown) | `dispute` | Exact refund + no insurance drain + `RoundNotCancellable` | |
+//! | Dispute repeated void grief (Precision) | `dispute` | Exact refund + no insurance drain + `RoundNotCancellable` | |
 //!
 //! Run locally: `./scripts/run_adversarial_suite.sh`
 //! Deterministic seed: [`ADVERSARIAL_SEED`]
 
+mod dispute;
 mod economic;
 mod grinding;
 mod lifecycle;

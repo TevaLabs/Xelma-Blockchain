@@ -93,6 +93,8 @@ economic attacks with deterministic seed `3722026`:
 | Exposure cap boundary | `ExposureCapExceeded` | sybil bypass (accepted) |
 | Double-claim attack | idempotent zero payout | none |
 | Mode confusion | `WrongModeForPrediction` | none |
+| Dispute repeated void grief (UpDown) | Exact stake refund + no insurance drain + `RoundNotCancellable` | permissionless unbonded `void_round` enables free-option griefing and fee/insurance accrual starvation while `dispute_ledgers > 0` (accepted) |
+| Dispute repeated void grief (Precision) | Exact stake refund + no insurance drain + `RoundNotCancellable` | permissionless unbonded `void_round` starves precision fees/insurance accrual while `dispute_ledgers > 0` (accepted) |
 
 Run locally:
 
@@ -102,7 +104,7 @@ Run locally:
 
 Reports are written to `adversarial-reports/adversarial-report.{md,json}`.
 Three CI-critical scenarios run in the default `ci.yml` rust-test job; the full
-suite (13 scenarios) runs nightly via `.github/workflows/nightly-adversarial.yml`.
+suite (15 scenarios) runs nightly via `.github/workflows/nightly-adversarial.yml`.
 
 ## Threat Model
 
