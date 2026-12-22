@@ -31,10 +31,21 @@ def extract_error_ids(path):
                 ids.add(f"0x{num:02x}")
     return ids
 
+# Fenced code blocks (``` or ~~~, optionally indented) are removed before
+# scanning for inline code. Matching single backticks across the raw text
+# lets every 3-backtick fence shift the pairing by one, so later `tokens`
+# are read as the text *between* spans and documented tokens look missing.
+FENCED_BLOCK_RE = re.compile(
+    r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\1[ \t]*$", re.MULTILINE | re.DOTALL
+)
+INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+
 def extract_backticked_tokens(path):
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
-    return set(re.findall(r"`([^`]+)`", text))
+    text = FENCED_BLOCK_RE.sub("", text)
+    return {token.strip() for token in INLINE_CODE_RE.findall(text)}
 
 def main():
     funcs = extract_functions(CONTRACT_RS)

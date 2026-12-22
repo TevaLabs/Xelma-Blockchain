@@ -756,6 +756,13 @@ Here's how you can help:
 4. Push to branch (`git push origin feature/amazing-feature`)
 5. Open a Pull Request
 
+> **Docs drift gate:** CI's `docs-drift` job fails if a `ContractError` is
+> missing from [`docs/WALLET_ERROR_GUIDE.md`](./docs/WALLET_ERROR_GUIDE.md) or a
+> public entrypoint / error is missing from [`PROTOCOL_SPEC.md`](./PROTOCOL_SPEC.md).
+> Run `node scripts/check-doc-drift.js && python3 scripts/check_spec_drift.py`
+> locally before pushing contract API changes. See
+> [CONTRIBUTING.md](./CONTRIBUTING.md#docs-drift-gate).
+
 ### Generated Files and Regeneration
 
 This repository contains both source files and generated artifacts. Understanding which files are generated and how to regenerate them is essential for contributions.

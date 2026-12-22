@@ -419,6 +419,51 @@ jobs:
       - name: Check Rust <> TypeScript <> docs error enum parity
         run: node bindings/src/parity.js
 
+  # Fails when contract errors or entrypoints are added/renamed without
+  # updating docs/WALLET_ERROR_GUIDE.md and PROTOCOL_SPEC.md (issue #956).
+  docs-drift:
+    name: Docs Drift (wallet error guide + protocol spec)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Wallet error guide covers every ContractError code
+        run: node scripts/check-doc-drift.js
+
+      - name: Protocol spec documents every entrypoint and error
+        run: python3 scripts/check_spec_drift.py
+
+      # Negative control: prove the gate actually trips on drift, so a
+      # silently broken parser can't turn this job into a no-op.
+      - name: Negative control (removing a documented token must fail)
+        run: |
+          set -u
+          sed -i '/^| `0x08` | 8 |/d' docs/WALLET_ERROR_GUIDE.md
+          if node scripts/check-doc-drift.js; then
+            echo "::error::check-doc-drift.js did not detect a removed error row"
+            exit 1
+          fi
+          git checkout -- docs/WALLET_ERROR_GUIDE.md
+
+          sed -i 's/`withdraw_insurance_fund`/withdraw_insurance_fund/g' PROTOCOL_SPEC.md
+          if python3 scripts/check_spec_drift.py; then
+            echo "::error::check_spec_drift.py did not detect a removed entrypoint"
+            exit 1
+          fi
+          git checkout -- PROTOCOL_SPEC.md
+          echo "Both drift checks fail on intentional token removal."
+
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest

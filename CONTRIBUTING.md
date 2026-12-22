@@ -206,6 +206,25 @@ CI enforces:
 reported in CI for visibility but is not the hard gate (attribution lands in
 the modules above).
 
+## Docs Drift Gate
+
+CI's `docs-drift` job keeps the public docs in lockstep with the contract:
+
+- `node scripts/check-doc-drift.js` — every `ContractError` code in
+  `contracts/src/errors.rs` must have a row in the
+  [`docs/WALLET_ERROR_GUIDE.md`](./docs/WALLET_ERROR_GUIDE.md) error table.
+- `python3 scripts/check_spec_drift.py` — every `pub fn` in
+  `contracts/src/contract.rs` and every error identifier / decimal / hex code
+  must appear as inline code in [`PROTOCOL_SPEC.md`](./PROTOCOL_SPEC.md). The
+  "Appendix: Entrypoint and error index" at the end of the spec is the place to
+  register new ones.
+
+The job also runs a negative control (it deletes a documented token and
+expects both checks to fail), so the gate cannot silently pass. When you add or
+rename an entrypoint or error, update both docs in the same PR. The same checks
+are available as optional pre-commit hooks (`docs-drift-wallet-errors`,
+`docs-drift-protocol-spec`) in `.pre-commit-config.yaml`.
+
 ## E2E Smoke Test (local Soroban RPC)
 
 Unit tests under `contracts/src/tests/` run entirely in-process via

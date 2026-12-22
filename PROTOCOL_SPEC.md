@@ -403,3 +403,170 @@ When changing protocol behavior:
 4. Update `docs/EVENT_SCHEMA.md` for event changes.
 5. Update `MIGRATION.md` for breaking ABI, storage, event, or error changes.
 6. Regenerate and validate TypeScript bindings for public ABI changes.
+
+## Appendix: Entrypoint and error index
+
+Machine-checked index of every public entrypoint in `contracts/src/contract.rs`
+and every error in `contracts/src/errors.rs`. CI's `docs-drift` job runs
+`scripts/check_spec_drift.py` and fails if any of these tokens is missing from
+this file, so add new entrypoints and errors here when you introduce them.
+Behavioural detail lives in the sections above; this index only guarantees
+that nothing public is undocumented.
+
+### Entrypoints
+
+| Entrypoint | Entrypoint | Entrypoint |
+|---|---|---|
+| `_update_stats_loss` | `_update_stats_win` | `accept_oracle_rotation` |
+| `activate_amendment` | `add_allowlisted` | `add_denylisted` |
+| `announce_next_schema` | `apply_scheduled_changes` | `approve_gov_proposal` |
+| `arm_hb_override` | `arm_oracle_deviation_override` | `balance` |
+| `batch_touch_ttl` | `cancel_config_change` | `cancel_gov_proposal` |
+| `cancel_oracle_rotation` | `cancel_round` | `cash_out_early` |
+| `claim_many` | `claim_winnings` | `clear_next_schema` |
+| `clear_round_template` | `commit_prediction` | `create_next_from_template` |
+| `create_round` | `establish_constitution` | `execute_gov_proposal` |
+| `finalize_round` | `get_access_policy` | `get_access_state` |
+| `get_active_round` | `get_admin` | `get_amendment` |
+| `get_archive_retention` | `get_archived_round` | `get_attestation_key` |
+| `get_bet_window_ledgers` | `get_close_buffer_ledgers` | `get_collateral_token` |
+| `get_committee_members` | `get_committee_quorum_bps` | `get_constitution` |
+| `get_current_season_id` | `get_deviation_ref_mode` | `get_deviation_window_samples` |
+| `get_dispute_ledgers` | `get_early_cashout_bps` | `get_epoch_mint_budget` |
+| `get_fee_model` | `get_gov_approver` | `get_gov_proposal` |
+| `get_gov_proposal_ttl` | `get_hb_grace_seconds` | `get_hb_override_armed` |
+| `get_hb_strict_mode` | `get_insurance_coverage_bps` | `get_insurance_eligible_events` |
+| `get_insurance_fund_balance` | `get_insurance_split_bps` | `get_last_round_id` |
+| `get_leaderboard_by_streak` | `get_leaderboard_by_wins` | `get_market_snapshot` |
+| `get_max_pending_winnings` | `get_max_precision_participants` | `get_max_stake` |
+| `get_max_user_exposure` | `get_min_bet` | `get_min_participants` |
+| `get_mint_limit` | `get_next_schema` | `get_one_sided_policy` |
+| `get_oracle` | `get_oracle_heartbeat` | `get_oracle_max_deviation_bps` |
+| `get_oracle_min_confidence_bps` | `get_oracle_quorum_config` | `get_oracle_rotation_proposal` |
+| `get_oracle_stale_threshold` | `get_oracle_strict_mode` | `get_oracle_timestamp_skew` |
+| `get_pending_config_change` | `get_pending_winnings` | `get_pending_winnings_expiry` |
+| `get_precision_payout_policy` | `get_precision_predictions` | `get_precision_predictions_page` |
+| `get_protocol_fee_bps` | `get_protocol_fee_treasury` | `get_protocol_health` |
+| `get_protocol_status` | `get_recent_archived_rounds` | `get_round_phase` |
+| `get_round_pool_stats` | `get_round_status` | `get_round_template` |
+| `get_run_window_ledgers` | `get_runtime_mode` | `get_schema_version` |
+| `get_season_archive` | `get_season_leaderboard_by_streak` | `get_season_leaderboard_by_wins` |
+| `get_season_user_stats` | `get_twap_samples` | `get_updown_positions` |
+| `get_updown_positions_page` | `get_user_archive_history` | `get_user_archived_participation` |
+| `get_user_position` | `get_user_precision_prediction` | `get_user_stats` |
+| `initialize` | `is_access_control_enabled` | `is_action_allowed` |
+| `is_allowlisted` | `is_denylisted` | `is_oracle_live` |
+| `is_paused` | `is_round_cancelled` | `migrate_schema_v1_to_v2` |
+| `migrate_schema_v2_to_v3` | `mint_initial` | `pause_contract` |
+| `place_bet` | `place_precision_prediction` | `predict_price` |
+| `propose_amendment` | `propose_gov_action` | `propose_oracle_rotation` |
+| `reclaim_expired_pending_winnings` | `remove_allowlisted` | `remove_committee_member` |
+| `remove_denylisted` | `reset_leaderboard_season` | `resolve_round` |
+| `resolve_round_committee` | `resolve_round_multi` | `reveal_prediction` |
+| `schedule_max_pending_winnings` | `schedule_max_stake` | `schedule_max_user_exposure` |
+| `schedule_min_bet` | `schedule_oracle_deviation_bps` | `schedule_oracle_stale_threshold` |
+| `schedule_oracle_timestamp_skew` | `schedule_pending_winnings_expiry` | `schedule_protocol_fee_bps` |
+| `schedule_windows` | `set_access_control_enabled` | `set_archive_retention` |
+| `set_attestation_key` | `set_close_buffer_ledgers` | `set_collateral_token` |
+| `set_committee_member` | `set_committee_quorum_bps` | `set_deviation_ref_mode` |
+| `set_dispute_ledgers` | `set_early_cashout_bps` | `set_epoch_mint_budget` |
+| `set_fee_model` | `set_gov_approver` | `set_gov_proposal_ttl` |
+| `set_hb_grace_seconds` | `set_hb_strict_mode` | `set_insurance_coverage_bps` |
+| `set_insurance_eligible_events` | `set_insurance_split_bps` | `set_max_pending_winnings` |
+| `set_max_precision_participants` | `set_max_stake` | `set_max_user_exposure` |
+| `set_min_bet` | `set_min_participants` | `set_mint_limit` |
+| `set_oracle_max_deviation_bps` | `set_oracle_min_confidence_bps` | `set_oracle_quorum_config` |
+| `set_oracle_stale_threshold` | `set_oracle_strict_mode` | `set_pending_winnings_expiry` |
+| `set_precision_payout_policy` | `set_protocol_fee_bps` | `set_round_template` |
+| `set_runtime_mode` | `set_windows` | `simulate_payout` |
+| `slash_committee_member` | `top_up_insurance_fund` | `unpause_contract` |
+| `update_oracle_heartbeat` | `veto_amendment` | `void_round` |
+| `withdraw_insurance_fund` | `withdraw_protocol_fee` |  |
+
+### Errors (`ContractError`)
+
+| Identifier | Code | Hex |
+|---|---|---|
+| `AlreadyInitialized` | `1` | `0x01` |
+| `AdminNotSet` | `2` | `0x02` |
+| `OracleNotSet` | `3` | `0x03` |
+| `InvalidBetAmount` | `6` | `0x06` |
+| `NoActiveRound` | `7` | `0x07` |
+| `RoundEnded` | `8` | `0x08` |
+| `InsufficientBalance` | `9` | `0x09` |
+| `AlreadyBet` | `10` | `0x0a` |
+| `Overflow` | `11` | `0x0b` |
+| `InvalidPrice` | `12` | `0x0c` |
+| `InvalidDuration` | `13` | `0x0d` |
+| `InvalidMode` | `14` | `0x0e` |
+| `WrongModeForPrediction` | `15` | `0x0f` |
+| `RoundNotEnded` | `16` | `0x10` |
+| `StaleOracleData` | `18` | `0x12` |
+| `InvalidOracleRound` | `19` | `0x13` |
+| `RoundAlreadyActive` | `20` | `0x14` |
+| `ContractPaused` | `22` | `0x16` |
+| `WindowOutOfRange` | `23` | `0x17` |
+| `FutureOracleData` | `24` | `0x18` |
+| `PayoutOverflow` | `25` | `0x19` |
+| `RoundNotCancellable` | `27` | `0x1b` |
+| `StakeExceedsMax` | `28` | `0x1c` |
+| `ExposureCapExceeded` | `29` | `0x1d` |
+| `PendingWinningsCapExceeded` | `30` | `0x1e` |
+| `InvalidStartPrice` | `31` | `0x1f` |
+| `OracleNonceReused` | `33` | `0x21` |
+| `InvalidMinParticipants` | `35` | `0x23` |
+| `InvalidPrecisionCap` | `38` | `0x26` |
+| `PrecisionCapExceeded` | `39` | `0x27` |
+| `OracleDeviationExceeded` | `41` | `0x29` |
+| `UnsupportedSchemaVersion` | `42` | `0x2a` |
+| `MigrationActiveRound` | `44` | `0x2c` |
+| `CommitmentNotFound` | `45` | `0x2d` |
+| `AlreadyRevealed` | `46` | `0x2e` |
+| `InvalidRevealWindow` | `47` | `0x2f` |
+| `HashMismatch` | `48` | `0x30` |
+| `OracleNetworkMismatch` | `49` | `0x31` |
+| `InvalidProtocolFeeBps` | `51` | `0x33` |
+| `MintLimitExceeded` | `53` | `0x35` |
+| `NoPendingRotation` | `54` | `0x36` |
+| `RotationDelayNotElapsed` | `55` | `0x37` |
+| `InvalidArchiveRetention` | `62` | `0x3e` |
+| `InvalidCommitment` | `63` | `0x3f` |
+| `InvalidSalt` | `64` | `0x40` |
+| `NoRoundTemplate` | `65` | `0x41` |
+| `OracleTimestampOutsideWindow` | `66` | `0x42` |
+| `EpochBudgetExceeded` | `67` | `0x43` |
+| `OracleNotLive` | `68` | `0x44` |
+| `InvalidPayoutPolicy` | `69` | `0x45` |
+| `BelowMinBet` | `70` | `0x46` |
+| `InsufficientOracleQuorum` | `71` | `0x47` |
+| `TooFewObservations` | `72` | `0x48` |
+| `OracleOutlierRejected` | `73` | `0x49` |
+| `DuplicateOracleSource` | `74` | `0x4a` |
+| `InvalidObservationOrder` | `75` | `0x4b` |
+| `UnsupportedDataKeyForTtlTouch` | `76` | `0x4c` |
+| `PendingWinningsNotFound` | `77` | `0x4d` |
+| `ExpiryNotConfigured` | `78` | `0x4e` |
+| `AccessDenied` | `79` | `0x4f` |
+| `ProposalNotFound` | `80` | `0x50` |
+| `ProposalExpired` | `81` | `0x51` |
+| `GovInvalidState` | `82` | `0x52` |
+| `GovUnauthorized` | `83` | `0x53` |
+| `IllegalPhaseTransition` | `84` | `0x54` |
+| `OracleHeartbeatUnhealthy` | `85` | `0x55` |
+| `PendingWinningsNotExpired` | `86` | `0x56` |
+| `ClaimBatchTooLarge` | `87` | `0x57` |
+| `DuplicateClaimAddress` | `88` | `0x58` |
+| `DisputeWindowExpired` | `91` | `0x5b` |
+| `ClaimLocked` | `92` | `0x5c` |
+| `RoundStartLedgerReused` | `93` | `0x5d` |
+| `PageSizeExceeded` | `94` | `0x5e` |
+| `EarlyCashoutDisabled` | `95` | `0x5f` |
+| `PositionNotFound` | `96` | `0x60` |
+| `InvalidPhaseForCashout` | `97` | `0x61` |
+| `WrongModeForCashout` | `98` | `0x62` |
+| `InsuranceInvalidSplit` | `99` | `0x63` |
+| `InsuranceInsufficientFund` | `100` | `0x64` |
+| `InvalidAmount` | `101` | `0x65` |
+| `BettingClosed` | `102` | `0x66` |
+| `CollateralTransferFailed` | `103` | `0x67` |
+| `CollateralModeLocked` | `104` | `0x68` |
