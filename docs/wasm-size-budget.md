@@ -20,6 +20,19 @@ budget check, so you can catch a size regression before pushing. Pass an
 existing `.wasm` path as an argument to skip the build and just measure a
 WASM you already built.
 
+### Build command (canonical)
+
+Build the same way as the script/CI (required to avoid `reference-types` and rlib+cdylib bloat):
+
+```bash
+cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked
+```
+
+- **Anti-pattern:** `--target wasm32-unknown-unknown` (can emit `reference-types`; Soroban rejects at deploy).
+- **Anti-pattern:** plain `cargo build` / omitting `--crate-type=cdylib` (builds `rlib`+`cdylib`, roughly doubling WASM size).
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md#build-the-wasm-correctly) and [DEPLOYMENT_RUNBOOK.md](./DEPLOYMENT_RUNBOOK.md) for context.
+
 ### Updating the baseline
 When intentional size growth is merged (new feature, dependency bump):
 1. Build locally: `cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked`

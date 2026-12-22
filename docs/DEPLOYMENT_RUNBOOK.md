@@ -14,6 +14,8 @@ cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wa
 
 The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.wasm`
 
+Verify size locally with `./scripts/check_wasm_size.sh` (see [`docs/wasm-size-budget.md`](./wasm-size-budget.md)). Do not use `wasm32-unknown-unknown` or omit `--crate-type=cdylib` (see [CONTRIBUTING.md](../CONTRIBUTING.md#build-the-wasm-correctly)).
+
 ## 1. Pre-deployment checklist
 
 ### Ownership
