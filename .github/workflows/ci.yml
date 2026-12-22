@@ -59,7 +59,9 @@ jobs:
           mkdir -p golden-vectors-report
           cargo test --package xelma-contract --lib tests::settlement_math_vectors:: --locked -- --nocapture \
             | tee golden-vectors-report/settlement-math-golden-vectors.log
-          cp contracts/test_vectors/settlement_math.json golden-vectors-report/
+          cargo test --package xelma-contract --lib tests::one_sided_policy_vectors:: --locked -- --nocapture \
+            | tee golden-vectors-report/one-sided-policy-golden-vectors.log
+          cp contracts/test_vectors/*.json golden-vectors-report/
 
       - name: Upload settlement_math golden vectors artifact
         if: always()

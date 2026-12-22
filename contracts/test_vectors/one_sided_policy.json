@@ -1,0 +1,125 @@
+{
+  "$schema_note": "Checked-in golden vectors for OneSidedPolicy remainder accounting in contracts/src/settlement.rs::_apply_one_sided_policy. All amounts are i128 stroops (1 vXLM = 10_000_000). Loaded and verified by contracts/src/tests/one_sided_policy_vectors.rs on every `cargo test`. See contracts/test_vectors/README.md for the regeneration procedure.",
+  "cases": [
+    {
+      "name": "refund_up_only_two_stakes",
+      "policy": "Refund",
+      "policy_code": 0,
+      "round_id": 1,
+      "pool_up": 3000000000,
+      "pool_down": 0,
+      "stakes": [
+        1000000000,
+        2000000000
+      ],
+      "expected": {
+        "affected_side": 0,
+        "refund_amount": 3000000000,
+        "carry_amount": 0,
+        "pending_winnings": [
+          1000000000,
+          2000000000
+        ]
+      }
+    },
+    {
+      "name": "carry_forward_up_only_two_stakes",
+      "policy": "CarryForward",
+      "policy_code": 2,
+      "round_id": 1,
+      "pool_up": 3000000000,
+      "pool_down": 0,
+      "stakes": [
+        1000000000,
+        2000000000
+      ],
+      "expected": {
+        "affected_side": 0,
+        "refund_amount": 0,
+        "carry_amount": 3000000000,
+        "pending_winnings": [
+          1000000000,
+          2000000000
+        ]
+      }
+    },
+    {
+      "name": "carry_forward_down_only_indivisible_remainder",
+      "policy": "CarryForward",
+      "policy_code": 2,
+      "round_id": 1,
+      "pool_up": 0,
+      "pool_down": 2333333333,
+      "stakes": [
+        1000000001,
+        1000000000,
+        333333332
+      ],
+      "expected": {
+        "affected_side": 1,
+        "refund_amount": 0,
+        "carry_amount": 2333333333,
+        "pending_winnings": [
+          1000000001,
+          1000000000,
+          333333332
+        ]
+      }
+    },
+    {
+      "name": "carry_forward_up_only_single_odd_stake",
+      "policy": "CarryForward",
+      "policy_code": 2,
+      "round_id": 1,
+      "pool_up": 70000003,
+      "pool_down": 0,
+      "stakes": [
+        70000003
+      ],
+      "expected": {
+        "affected_side": 0,
+        "refund_amount": 0,
+        "carry_amount": 70000003,
+        "pending_winnings": [
+          70000003
+        ]
+      }
+    },
+    {
+      "name": "carry_forward_empty_pools",
+      "policy": "CarryForward",
+      "policy_code": 2,
+      "round_id": 1,
+      "pool_up": 0,
+      "pool_down": 0,
+      "stakes": [],
+      "expected": {
+        "affected_side": 2,
+        "refund_amount": 0,
+        "carry_amount": 0,
+        "pending_winnings": []
+      }
+    },
+    {
+      "name": "void_up_only_two_stakes",
+      "policy": "Void",
+      "policy_code": 1,
+      "round_id": 1,
+      "pool_up": 3000000000,
+      "pool_down": 0,
+      "stakes": [
+        1000000000,
+        2000000000
+      ],
+      "expected": {
+        "affected_side": 0,
+        "refund_amount": 3000000000,
+        "carry_amount": 0,
+        "pending_winnings": [
+          1000000000,
+          2000000000
+        ]
+      }
+    }
+  ]
+}

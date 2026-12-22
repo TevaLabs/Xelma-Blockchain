@@ -177,11 +177,32 @@ For each resolved round, credited payouts must not exceed the round pot. Refund
 paths return participant stake amounts. Precision tie remainders are assigned
 deterministically and no dust is intentionally lost.
 
+**One-sided policy remainder.** When a round has liquidity on only one side,
+`_apply_one_sided_policy` splits the unopposed pool (`pool_up + pool_down`)
+between `refund_amount` and `carry_amount` in the `("pool", "onesided")` event:
+
+| `OneSidedPolicy` | `refund_amount` | `carry_amount` | `PendingWinnings` |
+|---|---:|---:|---|
+| `Refund` (0), `Void` (1) | `pool_up + pool_down` | `0` | full stake per participant |
+| `CarryForward` (2) | `0` | `pool_up + pool_down` | full stake per participant (refund fallback) |
+
+In every case `refund_amount + carry_amount == sum(pending_winnings) ==
+pool_up + pool_down` with `fee == 0`, including odd/indivisible pools. The
+checked-in numeric golden for the Refund / Void / CarryForward remainder math
+lives in `contracts/test_vectors/one_sided_policy.json` (regeneration is
+documented in `contracts/test_vectors/README.md`), and
+`contracts/src/tests/one_sided_policy_vectors.rs` asserts that on-chain
+settlement, the `("pool", "onesided")` event, and the `reference_model` refund
+total all match it.
+
 Evidence:
-- Code: `_resolve_updown_mode`, `_resolve_precision_mode`, refund helpers.
-- Tests: `resolution.rs`, `property_invariants.rs`,
+- Code: `_resolve_updown_mode`, `_resolve_precision_mode`,
+  `_apply_one_sided_policy`, refund helpers.
+- Golden: `contracts/test_vectors/one_sided_policy.json`.
+- Tests: `one_sided_policy_vectors.rs`, `one_sided_settlement.rs`,
+  `resolution.rs`, `property_invariants.rs`,
   `storage_benchmarks.rs::bench_large_round_resolves_correctly`,
-  `conservation.rs` rows 9–10 (all-unrevealed refund and mixed-reveal
+  `conservation.rs` rows 9-10 (all-unrevealed refund and mixed-reveal
   forfeit exact conservation).
 
 ### I9. Checked Arithmetic
