@@ -62,8 +62,11 @@ jobs:
             echo "version input is required for publish mode" >&2
             exit 1
           fi
+          if grep -Fqx "## [$VERSION]" CHANGELOG.md; then
+            echo "Release section [$VERSION] already exists; refusing to publish it twice." >&2
+            exit 1
+          fi
           DATE="$(date -u +%Y-%m-%d)"
-          # Replace the [Unreleased] placeholder block with the dated release section.
           awk -v draft="CHANGELOG.draft.md" -v ver="$VERSION" -v dt="$DATE" '
             BEGIN {
               while ((getline line < draft) > 0) draft_lines = draft_lines line "\n"
@@ -73,24 +76,8 @@ jobs:
             skip && /^## \[/ { skip=0 }
             !skip { print }
           ' CHANGELOG.md > CHANGELOG.next.md
+          printf '\n## [Unreleased]\n' >> CHANGELOG.next.md
           mv CHANGELOG.next.md CHANGELOG.md
-          # Restore empty Unreleased stub for the next cycle.
-          cat >> CHANGELOG.md <<EOF
-
-## [Unreleased]
-
-### Added
-
-- (pending — run the changelog workflow to populate)
-
-### Fixed
-
-- (pending — run the changelog workflow to populate)
-
-### Security
-
-- (pending — run the changelog workflow to populate)
-EOF
 
       - name: Commit published changelog
         if: github.event.inputs.mode == 'publish'
