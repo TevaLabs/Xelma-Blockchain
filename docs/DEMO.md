@@ -1,7 +1,7 @@
 # Demo Scenario Pack — Xelma Protocol
 
-A scripted, reproducible demo of the three core prediction-market outcomes,
-designed for judges, reviewers, and operators who need fast proof of
+A scripted, reproducible demo of the core prediction-market outcomes and
+the early cash-out conservation path, designed for judges, reviewers, and operators who need fast proof of
 correctness.
 
 ## Scenarios
@@ -11,17 +11,21 @@ correctness.
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Multi-Feed-Quorum** | Up/Down (mode 0) | Rises (multi-feed median) | UP bettors win; settlement price is the quorum median of 3 feeds |
+| 5 | **Early-Cashout** | Up/Down (mode 0) | n/a (one-sided after exit) | Alice exits mid-round: `cashout + forfeit == stake`; Bob refunded |
 
 ## Quick Start
 
 ```bash
-# One command — builds WASM, starts local network, runs all 3 scenarios
+# One command — builds WASM, starts local network, runs all scenarios
 ./scripts/demo_scenarios/run_all.sh
 
 # Run a single scenario
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_multi_feed.sh
+./scripts/demo_scenarios/scenario_early_cashout.sh
 ```
 
 ## Prerequisites
@@ -86,6 +90,46 @@ even split). First winner (by address sort order) gets dust if any.
 - Combined payout == total pot (800 vXLM) — fee disabled by default
 - Pool stats report `precision_participant_count >= 2`
 
+### Early-Cashout (`scenario_early_cashout.sh`)
+
+**Setup**: Admin enables early cash-out with `set_early_cashout_bps --bps 500`
+(5% penalty). Alice bets 500 vXLM **UP**, Bob bets 300 vXLM **DOWN**. Once
+the round enters the Running phase (`bet_end_ledger <= ledger < end_ledger`),
+Alice calls `cash_out_early`.
+
+**Expected split** (`forfeit = stake * bps / 10_000`, `cashout = stake - forfeit`):
+
+| Stake | Forfeit (→ fee treasury / insurance fund) | Cash-out (→ Alice's pending winnings) |
+|-------|-------------------------------------------|---------------------------------------|
+| 500 vXLM | 25 vXLM | 475 vXLM |
+
+After the cash-out only Bob's DOWN position remains, so resolution takes the
+one-sided path and refunds Bob his 300 vXLM. The 800 vXLM pot is fully
+accounted for: 475 (Alice) + 25 (protocol) + 300 (Bob).
+
+**Assertions**:
+- `set_early_cashout_bps` emits `(config, ec_bps)`; `get_early_cashout_bps == 500`
+- Round phase is `2` (Running) when the cash-out is submitted
+- `cash_out_early` emits `(cashout, early)` carrying stake, cashout and forfeit
+- Alice's `pending_winnings` rises by exactly the cash-out (475 vXLM); her
+  balance is not credited directly
+- `get_protocol_fee_treasury` + `get_insurance_fund_balance` rise by exactly
+  the forfeit (25 vXLM)
+- **Conservation**: `cashout + forfeit == stake`, with no dust lost
+- `pool_up` drops by the full stake, `pool_down` unchanged
+- `get_user_position` for Alice returns nothing; a second `cash_out_early` is rejected
+- After `claim_winnings`, Alice's balance == starting balance − forfeit
+- After resolution: `(pool, onesided)` and `(round, resolved)` events, Alice
+  pending == 0, Bob pending == 300 vXLM (refund), and the archive shows
+  `pool_up == 0`, `participant_count == 1`
+
+**Timing**: `set_early_cashout_bps` takes effect immediately (it is not
+timelocked). The bet and run windows *are* timelocked, so the scenario uses
+the defaults (6-ledger betting window, 12-ledger round). It polls the ledger
+every second and submits the cash-out as soon as `bet_end_ledger` is reached.
+If the Running window has already passed, it fails with
+`missed Running window`.
+
 ## Troubleshooting
 
 | Symptom | Likely Cause | Fix |
@@ -98,6 +142,8 @@ even split). First winner (by address sort order) gets dust if any.
 | `FutureOracleData` error | Timestamp drift | The oracle payload timestamp uses a backdate margin; ensure your system clock is accurate |
 | `OracleNonceReused` | Duplicate resolve call | Use a unique `nonce` per call; the demos use `nonce=1` per round |
 | `ContractPaused` | Previous scenario left paused state | Run `run_all.sh` instead of individual scripts (each starts fresh) |
+| `missed Running window` / `InvalidPhaseForCashout` (Early-Cashout) | Bets or RPC too slow for the 6-ledger Running window | Re-run on an idle local network; the window size comes from the timelocked `set_windows` config |
+| `EarlyCashoutDisabled` | `set_early_cashout_bps` not applied | Check the admin call succeeded; `get_early_cashout_bps` must return a value from 1 to 1000 |
 
 ### Per-Scenario Debugging
 
@@ -135,6 +181,11 @@ modes for judges:
    `resolve_with_oracle`
 6. Assert end-state with `assert_*` helpers
 7. Add to `run_all.sh` via the `run_scenario` function
+8. Document it in the Scenarios table and "What Each Scenario Asserts" above
+
+`scenario_early_cashout.sh` is a worked example of a scenario that must act
+inside a specific round phase. It polls `stellar ledger latest` until it
+reaches the phase window and fails clearly if the window was missed.
 
 ## Environment Reference
 
