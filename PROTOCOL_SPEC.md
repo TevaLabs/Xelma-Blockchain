@@ -323,8 +323,8 @@ $$\text{cashout} + \text{forfeit} = \text{stake}$$
 The full stake is deducted from the respective side's pool (`pool_up` or `pool_down`), with `cashout` credited to pending winnings and `forfeit` transferred to protocol fees. Pool totals strictly match the sum of remaining active positions.
 
 Evidence:
-- Code: `cash_out_early` in `betting.rs`, `set_early_cashout_bps` in `config.rs`, `errors.rs`.
-- Tests: `conservation.rs`.
+- Code: `cash_out_early` and `compute_early_cashout` in `betting.rs`, `set_early_cashout_bps` in `config.rs`, `errors.rs`.
+- Tests: `conservation.rs` (including `early_cashout_stakes_by_bps_matrix_exact_conservation`), `overflow_tests.rs` (`test_early_cashout_large_stake_no_spurious_overflow`, `test_early_cashout_pending_overflow_returns_payout_overflow`).
 - Docs: `PROTOCOL_SPEC.md` (this section), `docs/WALLET_ERROR_GUIDE.md`.
 
 ## Threat Model
@@ -390,7 +390,7 @@ Evidence:
 | I11 | Cancellation/fallback refunds | `cancel_round`, `_refund_under_threshold` | `lifecycle.rs`, `resolution.rs`, `chaos_recovery.rs`, `cancel_refund_matrix.rs` (UpDown + Precision, including unrevealed commitments, zero-fee, `Cancelled` archive status) | Covered |
 | I12 | Storage cleanup/migration | indexed cleanup and legacy fallbacks | `storage_benchmarks.rs` | Covered |
 | I13 | Event semantics | event publishing calls | `lifecycle.rs`, `mode_tests.rs`, `resolution.rs`, `security.rs`, `event_order_golden.rs` | Covered; canonical schema in `docs/EVENT_SCHEMA.md` |
-| I14 | Early cash-out | `cash_out_early`, `set_early_cashout_bps` | `conservation.rs`, `event_order_golden.rs` (event field order) | Covered |
+| I14 | Early cash-out | `cash_out_early`, `compute_early_cashout`, `set_early_cashout_bps` | `conservation.rs` (including `early_cashout_stakes_by_bps_matrix_exact_conservation`), `overflow_tests.rs` (`test_early_cashout_large_stake_no_spurious_overflow`, `test_early_cashout_pending_overflow_returns_payout_overflow`), `event_order_golden.rs` (event field order) | Covered |
 
 ## Contributor Checklist
 

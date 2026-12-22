@@ -45,6 +45,7 @@
 //! |19 | UpDown    | Early cash-out zero forfeit           | n/a                    | n/a | [`early_cashout_zero_forfeit_full_refund`] |
 //! |20 | UpDown    | Early cash-out no position            | n/a                    | n/a | [`early_cashout_no_position_rejected`] |
 //! |21 | UpDown    | Early cash-out double call            | n/a                    | n/a | [`early_cashout_double_call_rejected`] |
+//! |22 | UpDown    | Early cash-out stakes×bps edge matrix | n/a (bps=1..=MAX)      | yes (0..=forfeit) | [`early_cashout_stakes_by_bps_matrix_exact_conservation`] |
 //!
 //! Rows 9–10 guard a real regression: `_resolve_precision_mode` used to drop
 //! every committed-but-unrevealed stroop on the floor when **nobody**
@@ -59,6 +60,7 @@
 //! runs under the existing `cargo test --workspace` CI job — no separate
 //! wiring is required for CI inclusion.
 
+use crate::common::{BPS_DENOMINATOR, MAX_PROTOCOL_FEE_BPS};
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
 use crate::types::{BetSide, DataKeyCore, DataKeyScoped, OraclePayload, RoundArchiveStatus};
@@ -908,6 +910,88 @@ fn test_early_cashout_conservation_invariant() {
 
     let pending = client.get_pending_winnings(&alice);
     assert_eq!(pending, expected_cashout);
+}
+
+/// Row 22 — Table-driven stakes × bps edge matrix for early cash-out (I14).
+/// Covers `bps = 1`, intermediate bps, `bps = MAX_PROTOCOL_FEE_BPS - 1`, and
+/// `bps = MAX_PROTOCOL_FEE_BPS` across tiny stakes (`1` stroop) through large
+/// stakes, asserting exact `cashout + forfeit == stake`, exact treasury delta,
+/// pool deduction, and position removal (no dust leak or trapped position).
+#[test]
+fn early_cashout_stakes_by_bps_matrix_exact_conservation() {
+    let stakes: &[i128] = &[
+        1,
+        2,
+        9,
+        10,
+        11,
+        99,
+        100,
+        9_999,
+        10_000,
+        10_001,
+        1_000_000_000,
+    ];
+    let bps_values: &[u32] = &[
+        1,
+        100,
+        500,
+        MAX_PROTOCOL_FEE_BPS - 1,
+        MAX_PROTOCOL_FEE_BPS,
+    ];
+
+    for &stake in stakes {
+        for &bps in bps_values {
+            let env = Env::default();
+            let (client, contract_id, _admin, _oracle) = setup_contract(&env);
+
+            let alice = Address::generate(&env);
+            let bob = Address::generate(&env);
+            client.mint_initial(&alice);
+            client.mint_initial(&bob);
+
+            client.create_round(&1_000u128, &None);
+            client.place_bet(&alice, &stake, &BetSide::Up);
+            client.place_bet(&bob, &100, &BetSide::Down);
+            set_ec_bps_now(&env, &contract_id, bps);
+
+            env.ledger().with_mut(|li| li.sequence_number = 7);
+
+            let pending_before = client.get_pending_winnings(&alice);
+            let treasury_before = client.get_protocol_fee_treasury();
+            client.cash_out_early(&alice);
+
+            let cashout = client.get_pending_winnings(&alice) - pending_before;
+            let treasury_delta = client.get_protocol_fee_treasury() - treasury_before;
+
+            let expected_forfeit = stake * (bps as i128) / BPS_DENOMINATOR;
+            let expected_cashout = stake - expected_forfeit;
+
+            assert_eq!(
+                cashout, expected_cashout,
+                "cashout mismatch for stake={stake} bps={bps}"
+            );
+            assert_eq!(
+                treasury_delta, expected_forfeit,
+                "treasury delta mismatch for stake={stake} bps={bps}"
+            );
+            assert_eq!(
+                cashout + treasury_delta,
+                stake,
+                "I14 conservation violated for stake={stake} bps={bps}"
+            );
+            assert!(
+                client.get_user_position(&alice).is_none(),
+                "position must be removed (not trapped) for stake={stake} bps={bps}"
+            );
+            let round = client.get_active_round().unwrap();
+            assert_eq!(
+                round.pool_up, 0,
+                "full stake must be deducted from pool_up for stake={stake} bps={bps}"
+            );
+            assert_eq!(round.pool_down, 100);
+        }
+    }
 }
 
 // ─── Small-random coverage on top of the fixed matrix ───────────────────────

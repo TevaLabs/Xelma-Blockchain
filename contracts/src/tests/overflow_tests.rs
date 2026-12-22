@@ -9,9 +9,11 @@
 //! Overflow must return ContractError::PayoutOverflow — never a panic.
 
 use super::config_helpers::apply_max_pending_winnings;
+use crate::betting::compute_early_cashout;
+use crate::common::{BPS_DENOMINATOR, MAX_PROTOCOL_FEE_BPS};
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
-use crate::types::{BetSide, DataKeyCore, DataKeyScoped, OraclePayload};
+use crate::types::{BetSide, DataKeyCore, DataKeyScoped, OraclePayload, UserPosition};
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     Address, Env,
@@ -513,4 +515,118 @@ fn test_get_max_pending_winnings_returns_configured_value() {
     assert_eq!(client.get_max_pending_winnings(), Some(500_0000000i128));
     apply_max_pending_winnings(&env, &client, None);
     assert_eq!(client.get_max_pending_winnings(), None);
+}
+
+// ─── Early cash-out checked arithmetic & overflow boundaries (I14) ──────────
+
+/// Large stakes (up to `i128::MAX`) across `bps = 1`, `MAX_PROTOCOL_FEE_BPS - 1`,
+/// and `MAX_PROTOCOL_FEE_BPS` must never spuriously return `Overflow` when the
+/// scaled result fits in `i128`, and must preserve `cashout + forfeit == stake`.
+#[test]
+fn test_early_cashout_large_stake_no_spurious_overflow() {
+    let bps_edges = [1u32, MAX_PROTOCOL_FEE_BPS - 1, MAX_PROTOCOL_FEE_BPS];
+    let stake_edges = [
+        1i128,
+        i128::MAX / (MAX_PROTOCOL_FEE_BPS as i128),
+        i128::MAX / 10,
+        i128::MAX - 1,
+        i128::MAX,
+    ];
+
+    for &stake in &stake_edges {
+        for &bps in &bps_edges {
+            let (cashout, forfeit) = compute_early_cashout(stake, bps)
+                .expect("checked early cash-out math must succeed for valid stake and bps");
+            assert!(cashout >= 0, "cashout must be non-negative");
+            assert!(forfeit >= 0, "forfeit must be non-negative");
+            assert_eq!(
+                cashout.checked_add(forfeit),
+                Some(stake),
+                "cashout + forfeit == stake must hold for stake={stake} bps={bps}"
+            );
+            // Cross-check against exact quotient-remainder formula.
+            let q = stake / BPS_DENOMINATOR;
+            let r = stake % BPS_DENOMINATOR;
+            let expected_forfeit = q * (bps as i128) + (r * (bps as i128)) / BPS_DENOMINATOR;
+            assert_eq!(forfeit, expected_forfeit);
+        }
+    }
+
+    // End-to-end contract call with a large stake that would overflow naive
+    // `stake * penalty_bps` (`i128::MAX / 2 * 1_000 > i128::MAX`).
+    let large_stake = i128::MAX / 2;
+    for &bps in &[1u32, MAX_PROTOCOL_FEE_BPS] {
+        let (env, contract_id, client) = setup();
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let alice = Address::generate(&env);
+
+        client.initialize(&admin, &oracle);
+        client.update_oracle_heartbeat(&0u32);
+        client.create_round(&1_0000000u128, &None);
+
+        env.as_contract(&contract_id, || {
+            let mut round: crate::types::Round = env
+                .storage()
+                .persistent()
+                .get(&DataKeyCore::ActiveRound)
+                .unwrap();
+            round.pool_up = large_stake;
+            env.storage()
+                .persistent()
+                .set(&DataKeyCore::ActiveRound, &round);
+            env.storage().persistent().set(
+                &DataKeyScoped::Position(round.round_id, alice.clone()),
+                &UserPosition {
+                    amount: large_stake,
+                    side: BetSide::Up,
+                },
+            );
+            env.storage()
+                .persistent()
+                .set(&DataKeyCore::EarlyCashoutBps, &bps);
+        });
+
+        env.ledger().with_mut(|li| li.sequence_number = 7);
+        let treasury_before = client.get_protocol_fee_treasury();
+        client.cash_out_early(&alice);
+
+        let cashout = client.get_pending_winnings(&alice);
+        let treasury_delta = client.get_protocol_fee_treasury() - treasury_before;
+        assert_eq!(
+            cashout.checked_add(treasury_delta),
+            Some(large_stake),
+            "end-to-end early cash-out conservation for large_stake bps={bps}"
+        );
+    }
+}
+
+/// When crediting `cashout` to `PendingWinnings` would overflow `i128`,
+/// `cash_out_early` must return `ContractError::PayoutOverflow` without panicking.
+#[test]
+fn test_early_cashout_pending_overflow_returns_payout_overflow() {
+    let (env, contract_id, client) = setup();
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let alice = Address::generate(&env);
+
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+    client.mint_initial(&alice);
+
+    client.create_round(&1_0000000u128, &None);
+    client.place_bet(&alice, &1, &BetSide::Up);
+
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&DataKeyCore::EarlyCashoutBps, &1u32);
+        env.storage()
+            .persistent()
+            .set(&DataKeyScoped::PendingWinnings(alice.clone()), &i128::MAX);
+    });
+
+    env.ledger().with_mut(|li| li.sequence_number = 7);
+    let result = client.try_cash_out_early(&alice);
+    assert_eq!(result, Err(Ok(ContractError::PayoutOverflow)));
 }
