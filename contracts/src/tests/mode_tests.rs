@@ -2235,3 +2235,113 @@ fn test_wrong_mode_precision_routes_on_updown_round_keep_pools_unchanged() {
     assert!(client.get_user_precision_prediction(&predictor).is_none());
     assert!(client.get_precision_predictions().is_empty());
 }
+
+/// Precision commit/place vs `reveal_prediction` across `close_buffer`
+/// soft-close boundaries:
+/// - In soft-close (`bet_end - close_buffer <= ledger < bet_end`),
+///   `place_precision_prediction` and `commit_prediction` fail with
+///   `BettingClosed`, while `reveal_prediction` fails with
+///   `InvalidRevealWindow` (soft-close does NOT open reveals early).
+/// - At `bet_end_ledger`, bets/commits fail with `RoundEnded` and
+///   `reveal_prediction` succeeds.
+/// - At `end_ledger`, `reveal_prediction` fails with `InvalidRevealWindow`.
+/// - No pool or storage mutation occurs on any rejected call.
+#[test]
+fn test_precision_reveal_window_vs_close_buffer_soft_close() {
+    use super::ledger_snapshot::assert_ledger_unchanged;
+    use soroban_sdk::xdr::ToXdr;
+
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.sequence_number = 10);
+
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    let committer = Address::generate(&env);
+    let late_user = Address::generate(&env);
+
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+    client.mint_initial(&committer);
+    client.mint_initial(&late_user);
+
+    // start = 10, bet_end = 18, end = 26, close_buffer = 3 -> soft-close = [15, 18)
+    apply_windows(&env, &client, 8, 16);
+    client.set_close_buffer_ledgers(&3);
+    client.create_round(&1_0000000, &Some(1));
+
+    let price = 2297u128;
+    let salt = test_salt(&env, 42);
+    let mut preimage = soroban_sdk::Bytes::new(&env);
+    preimage.append(&price.to_xdr(&env));
+    preimage.append(&salt.clone().to_xdr(&env));
+    let commit_hash: BytesN<32> = env.crypto().sha256(&preimage).into();
+
+    // Commit during open betting window (ledger 14 == close_ledger - 1)
+    env.ledger().with_mut(|li| li.sequence_number = 14);
+    client.commit_prediction(&committer, &commit_hash, &100_0000000);
+
+    // Table of rejected ledgers for reveal_prediction before reveal window
+    // and their corresponding bet/commit error codes.
+    let pre_reveal_cases: &[(&str, u32, Option<ContractError>)] = &[
+        ("open betting (close_ledger - 1)", 14, None),
+        ("soft-close start (close_ledger)", 15, Some(ContractError::BettingClosed)),
+        ("soft-close end (bet_end - 1)", 17, Some(ContractError::BettingClosed)),
+    ];
+
+    for &(label, ledger, expected_bet_err) in pre_reveal_cases {
+        env.ledger().with_mut(|li| li.sequence_number = ledger);
+
+        let rev = assert_ledger_unchanged(&env, label, || {
+            client.try_reveal_prediction(&committer, &price, &salt)
+        });
+        assert_eq!(rev, Err(Ok(ContractError::InvalidRevealWindow)), "{label}");
+        assert!(client.get_user_precision_prediction(&committer).is_none());
+
+        if let Some(bet_err) = expected_bet_err {
+            let direct = assert_ledger_unchanged(&env, label, || {
+                client.try_place_precision_prediction(&late_user, &50_0000000, &price)
+            });
+            assert_eq!(direct, Err(Ok(bet_err)), "{label}: direct");
+
+            let commit = assert_ledger_unchanged(&env, label, || {
+                client.try_commit_prediction(&late_user, &commit_hash, &50_0000000)
+            });
+            assert_eq!(commit, Err(Ok(bet_err)), "{label}: commit");
+        }
+    }
+
+    // At bet_end_ledger (18): bets/commits fail with RoundEnded, reveal succeeds.
+    env.ledger().with_mut(|li| li.sequence_number = 18);
+    let direct = assert_ledger_unchanged(&env, "at bet_end", || {
+        client.try_place_precision_prediction(&late_user, &50_0000000, &price)
+    });
+    assert_eq!(direct, Err(Ok(ContractError::RoundEnded)));
+
+    let commit = assert_ledger_unchanged(&env, "at bet_end", || {
+        client.try_commit_prediction(&late_user, &commit_hash, &50_0000000)
+    });
+    assert_eq!(commit, Err(Ok(ContractError::RoundEnded)));
+
+    client.reveal_prediction(&committer, &price, &salt);
+    let pred = client
+        .get_user_precision_prediction(&committer)
+        .expect("reveal at bet_end_ledger must succeed");
+    assert_eq!(pred.predicted_price, price);
+    assert_eq!(pred.amount, 100_0000000);
+
+    // At end_ledger (26): reveal window is closed -> InvalidRevealWindow, no mutation.
+    env.ledger().with_mut(|li| li.sequence_number = 26);
+    let late_rev = assert_ledger_unchanged(&env, "at end_ledger", || {
+        client.try_reveal_prediction(&late_user, &price, &salt)
+    });
+    assert_eq!(late_rev, Err(Ok(ContractError::InvalidRevealWindow)));
+
+    let round = client.get_active_round().expect("round still active");
+    assert_eq!(round.pool_up, 0);
+    assert_eq!(round.pool_down, 0);
+    assert_eq!(client.balance(&late_user), 1000_0000000);
+}
