@@ -46,11 +46,11 @@ admin cancellation, or min-participants fallback. Replaces the previously
 separate `("round", "resolved")`, `("round", "cancelled")`, and
 `("round", "fallback")` events.
 * **Topics:** `("round", "summary")`
-* **Payload:** `(version: u32, round_id: u64, status: u32, mode: u32, price_start: u128, price_final: u128, pool_up: i128, pool_down: i128, participant_count: u32, total_pot: i128, fee_amount: i128, settled_at_ledger: u32, confidence: Option<u32>)`
-  * `version`: Schema version (`0` for this layout)
-  * `status`: `0` for `Resolved`, `1` for `Cancelled`, `2` for `FallbackRefund`
+* **Payload:** `(round_id: u64, status: u32, mode: u32, price_final: u128, participant_count: u32, total_pot: i128, fee_amount: i128, settled_at_ledger: u32, confidence: u32, fee_model: u32)`
+  * `status`: `0` for `Resolved`, `1` for `Cancelled`, `2` for `FallbackRefund`, `3` for `Voided`
   * `mode`: `0` for `UpDown`, `1` for `Precision`
-  * `confidence`: Oracle confidence in basis points (`None` for cancel/fallback)
+  * `confidence`: Oracle confidence in basis points (`0` for cancel/fallback)
+  * `fee_model`: `0` for `FeeOnPot`, `1` for `FeeOnWinnings`
 
 ### 8. Outcome Loss
 Emitted per losing participant when a round settles competitively

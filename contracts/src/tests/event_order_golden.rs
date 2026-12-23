@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Golden field-order tests for governance, TTL and season events (Issue #568),
-//! early cash-out (Issue #949) and insurance fund events (Issue #950).
+//! early cash-out (Issue #949), insurance fund events (Issue #950) and round
+//! cancellation summaries (Issue #1011).
 //!
 //! Indexers decode these events positionally, so the topic symbols, the
 //! number of payload fields and their order are part of the public API
@@ -627,4 +628,146 @@ fn golden_insurance_coverage_on_eligible_cancel() {
     let (rid, distributed, fund): (u64, i128, i128) = decode(&ctx.env, &coverage[0].2);
     assert_eq!((rid, distributed, fund), (round_id, 4_0000000, 96_0000000));
     assert_eq!(ctx.client.get_insurance_fund_balance(), 96_0000000);
+}
+
+// ─── Round cancellation (Issue #1011) ────────────────────────────────────────
+
+/// An admin cancellation with no participants emits exactly one event: the
+/// canonical `("round", "summary")` with `status = 1` (Cancelled) and a zeroed
+/// pot. Asserting the whole topic list also pins that the removed legacy
+/// `("round", "cancelled")` topic never comes back.
+#[test]
+fn golden_round_cancelled_empty() {
+    let ctx = setup();
+    ctx.client.create_round(&1_0000000, &None);
+    let round_id = ctx.client.get_active_round().unwrap().round_id;
+    let cancelled_at = ctx.env.ledger().sequence();
+
+    ctx.client.cancel_round(&99u32);
+    let data = assert_topic_sequence(&ctx, &[(symbol_short!("round"), symbol_short!("summary"))]);
+
+    // (round_id, status, mode, price_final, participant_count, total_pot,
+    //  fee_amount, settled_at_ledger, confidence, fee_model)
+    let (
+        rid,
+        status,
+        mode,
+        price_final,
+        participants,
+        total_pot,
+        fee,
+        settled,
+        confidence,
+        fee_model,
+    ): (u64, u32, u32, u128, u32, i128, i128, u32, u32, u32) = decode(&ctx.env, &data[0]);
+    assert_eq!(rid, round_id);
+    assert_eq!(status, 1); // Cancelled
+    assert_eq!(mode, 0); // UpDown
+    assert_eq!(price_final, 0);
+    assert_eq!(participants, 0);
+    assert_eq!(total_pot, 0);
+    assert_eq!(fee, 0);
+    assert_eq!(settled, cancelled_at);
+    assert_eq!(confidence, 0);
+    assert_eq!(fee_model, 0);
+}
+
+/// With a single Up bet, the refund outcome record is emitted first and the
+/// terminal summary last, carrying the full pot and participant count.
+#[test]
+fn golden_round_cancelled_updown() {
+    let ctx = setup();
+    let user = Address::generate(&ctx.env);
+    ctx.client.mint_initial(&user);
+    ctx.client.create_round(&1_0000000, &None);
+    ctx.client.place_bet(&user, &10_0000000, &BetSide::Up);
+    let round_id = ctx.client.get_active_round().unwrap().round_id;
+    let cancelled_at = ctx.env.ledger().sequence();
+
+    ctx.client.cancel_round(&7u32);
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (symbol_short!("payout"), symbol_short!("outcome")),
+            (symbol_short!("round"), symbol_short!("summary")),
+        ],
+    );
+
+    // ("payout", "outcome"): (round_id, mode, user, gross_payout, outcome_type)
+    let (rid, mode, who, payout, outcome_type): (u64, u32, Address, i128, u32) =
+        decode(&ctx.env, &data[0]);
+    assert_eq!(
+        (rid, mode, who, payout, outcome_type),
+        (round_id, 0, user, 10_0000000, 4) // UpDown, Void refund
+    );
+
+    let (
+        rid,
+        status,
+        mode,
+        price_final,
+        participants,
+        total_pot,
+        fee,
+        settled,
+        confidence,
+        fee_model,
+    ): (u64, u32, u32, u128, u32, i128, i128, u32, u32, u32) = decode(&ctx.env, &data[1]);
+    assert_eq!(
+        (rid, status, mode, price_final, participants),
+        (round_id, 1, 0, 0, 1)
+    );
+    assert_eq!((total_pot, fee), (10_0000000, 0));
+    assert_eq!((settled, confidence, fee_model), (cancelled_at, 0, 0));
+}
+
+/// Precision cancellations use the same two topics and payload layout; only
+/// `mode` and the pot derivation differ.
+#[test]
+fn golden_round_cancelled_precision() {
+    let ctx = setup();
+    let user = Address::generate(&ctx.env);
+    ctx.client.mint_initial(&user);
+    ctx.client.create_round(&2_0000000, &Some(1)); // Precision
+    ctx.client
+        .place_precision_prediction(&user, &5_0000000, &2_1000000);
+    let round_id = ctx.client.get_active_round().unwrap().round_id;
+    let cancelled_at = ctx.env.ledger().sequence();
+
+    ctx.client.cancel_round(&99u32);
+    let data = assert_topic_sequence(
+        &ctx,
+        &[
+            (symbol_short!("payout"), symbol_short!("outcome")),
+            (symbol_short!("round"), symbol_short!("summary")),
+        ],
+    );
+
+    let (rid, mode, who, payout, outcome_type): (u64, u32, Address, i128, u32) =
+        decode(&ctx.env, &data[0]);
+    assert_eq!(
+        (rid, mode, who, payout, outcome_type),
+        (round_id, 1, user, 5_0000000, 4) // Precision, Void refund
+    );
+
+    let (
+        rid,
+        status,
+        mode,
+        price_final,
+        participants,
+        total_pot,
+        fee,
+        settled,
+        confidence,
+        fee_model,
+    ): (u64, u32, u32, u128, u32, i128, i128, u32, u32, u32) = decode(&ctx.env, &data[1]);
+    assert_eq!(
+        (rid, status, mode, price_final, participants),
+        (round_id, 1, 1, 0, 1)
+    );
+    // Precision positions are cleared before the archive summary is built, so
+    // `total_pot` is 0 on this path (UpDown reads the pot from the round).
+    assert_eq!((total_pot, fee), (0, 0));
+    assert_eq!((settled, confidence, fee_model), (cancelled_at, 0, 0));
 }
