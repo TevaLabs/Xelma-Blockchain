@@ -414,6 +414,23 @@ fn test_event_coverage_resolve_round() {
     assert_eq!(canon.9, 0u32);
 }
 
+/// Decoded `("round", "summary")` payload as emitted by `_archive_round`.
+/// Field order is the on-chain contract; see `docs/EVENT_SCHEMA.md`.
+type RoundSummaryPayload = (u64, u32, u32, u128, u32, i128, i128, u32, u32, u32);
+
+/// Returns every `("round", <action>)` event from the last invocation.
+fn round_events(env: &Env) -> std::vec::Vec<(Symbol, soroban_sdk::Val)> {
+    let mut out = std::vec::Vec::new();
+    for (_contract, topics, data) in env.events().all().iter() {
+        if topics.len() == 2 && topics.get(0).unwrap().try_into_val(env) == Ok(symbol_short!("round"))
+        {
+            let action: Symbol = topics.get(1).unwrap().try_into_val(env).unwrap();
+            out.push((action, data));
+        }
+    }
+    out
+}
+
 #[test]
 fn test_event_coverage_cancel_round() {
     let (env, _, _, _, client) = setup();
@@ -434,33 +451,56 @@ fn test_event_coverage_cancel_round() {
         topics.get(1).unwrap().try_into_val(&env),
         Ok(symbol_short!("summary"))
     );
-    let canon: (
-        u32,
-        u64,
-        u32,
-        u32,
-        u128,
-        u128,
-        i128,
-        i128,
-        u32,
-        i128,
-        i128,
-        u32,
-        Option<u32>,
-    ) = data.try_into_val(&env).unwrap();
-    assert_eq!(canon.0, 0u32); // version
-    assert_eq!(canon.1, 1u64); // round_id
-    assert_eq!(canon.2, 1u32); // status (Cancelled)
-    assert_eq!(canon.3, 0u32); // mode (UpDown)
-    assert_eq!(canon.4, 1_0000000u128); // price_start
-    assert_eq!(canon.5, 0u128); // price_final (0 for cancelled)
-    assert_eq!(canon.6, 0i128); // pool_up
-    assert_eq!(canon.7, 0i128); // pool_down
-    assert_eq!(canon.8, 0u32); // participant_count
-    assert_eq!(canon.9, 0i128); // total_pot
-    assert_eq!(canon.10, 0i128); // fee_amount
-    assert_eq!(canon.12, None); // confidence
+    let canon: RoundSummaryPayload = data.try_into_val(&env).unwrap();
+    assert_eq!(canon.0, 1u64); // round_id
+    assert_eq!(canon.1, 1u32); // status (Cancelled)
+    assert_eq!(canon.2, 0u32); // mode (UpDown)
+    assert_eq!(canon.3, 0u128); // price_final (0 for cancelled)
+    assert_eq!(canon.4, 0u32); // participant_count
+    assert_eq!(canon.5, 0i128); // total_pot
+    assert_eq!(canon.6, 0i128); // fee_amount
+    assert_eq!(canon.8, 0u32); // confidence (0 for cancelled)
+}
+
+/// Issue #851: admin cancellation emits exactly one canonical
+/// `("round", "summary")` event whose payload fields are all asserted, and
+/// never the legacy `("round", "cancelled")` topic pair. The admin-supplied
+/// `reason` code is an input to insurance eligibility only; it is not part of
+/// the event payload.
+#[test]
+fn test_event_coverage_cancel_round_payload_fields() {
+    let (env, _, _, _, client) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    client.mint_initial(&alice);
+    client.mint_initial(&bob);
+    client.create_round(&2_2970000, &None);
+    client.place_bet(&alice, &100_0000000, &BetSide::Up);
+    client.place_bet(&bob, &40_0000000, &BetSide::Down);
+
+    let cancel_ledger = env.ledger().sequence();
+    client.cancel_round(&7u32);
+
+    let events = round_events(&env);
+    assert_eq!(events.len(), 1, "cancel must emit exactly one round event");
+    let (action, data) = events.into_iter().next().unwrap();
+    assert_eq!(action, symbol_short!("summary"));
+    assert_ne!(action, symbol_short!("cancelled"), "legacy topic must not be emitted");
+
+    let payload: RoundSummaryPayload = data.try_into_val(&env).unwrap();
+    assert_eq!(payload.0, 1u64, "round_id");
+    assert_eq!(payload.1, 1u32, "status = Cancelled");
+    assert_eq!(payload.2, 0u32, "mode = UpDown");
+    assert_eq!(payload.3, 0u128, "price_final is 0 for cancellation");
+    assert_eq!(payload.4, 2u32, "participant_count");
+    assert_eq!(payload.5, 140_0000000i128, "total_pot = pool_up + pool_down");
+    assert_eq!(payload.6, 0i128, "fee_amount is 0 for cancellation");
+    assert_eq!(payload.7, cancel_ledger, "settled_at_ledger");
+    assert_eq!(payload.8, 0u32, "confidence is 0 for cancellation");
+
+    // Stakes are refunded in full.
+    assert_eq!(client.get_pending_winnings(&alice), 100_0000000);
+    assert_eq!(client.get_pending_winnings(&bob), 40_0000000);
 }
 
 #[test]

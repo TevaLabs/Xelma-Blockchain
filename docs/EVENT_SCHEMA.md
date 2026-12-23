@@ -129,10 +129,11 @@ refunded, or on cancellation/fallback refund paths.
 
 ---
 
-### `("round", "summary")`
-### `("round", "resolved")`
+### `("round", "resolved")` — legacy
 
-Emitted when a round is settled competitively by the oracle.
+> **Legacy.** Superseded by `("round", "summary")` (status `0`). Kept for reference; indexers must not depend on it.
+
+Previously emitted when a round was settled competitively by the oracle.
 
 | Position | Field         | Type   | Description                                      |
 |----------|---------------|--------|--------------------------------------------------|
@@ -144,6 +145,8 @@ Emitted when a round is settled competitively by the oracle.
 
 ---
 
+### `("round", "summary")`
+
 Emitted exactly once per terminal round transition — competitive resolution,
 admin cancellation, or min-participants fallback. Replaces the previously
 separate `("round", "resolved")`, `("round", "cancelled")`, and
@@ -152,27 +155,30 @@ separate `("round", "resolved")`, `("round", "cancelled")`, and
 This is the **canonical terminal round event**. Indexers should listen for
 `("round", "summary")` and ignore legacy topic names.
 
-The payload carries the full terminal state of the round:
+| Position | Field               | Type   | Description                                                                              |
+|----------|---------------------|--------|------------------------------------------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Monotonically increasing round identifier                                                |
+| 1        | `status`            | `u32`  | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided     |
+| 2        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                                                |
+| 3        | `price_final`       | `u128` | Settlement price from oracle (4 decimal places), or `0` for cancelled/fallback rounds      |
+| 4        | `participant_count` | `u32`  | Total unique user participants                                                           |
+| 5        | `total_pot`         | `i128` | Total accumulated round pot (stroops)                                                    |
+| 6        | `fee_amount`        | `i128` | Protocol fees collected (stroops), `0` for non-competitive paths                          |
+| 7        | `settled_at_ledger` | `u32`  | Ledger sequence number when the round was archived                                       |
+| 8        | `confidence`        | `u32`  | Oracle confidence in basis points; `0` when absent (cancel / fallback)                    |
+| 9        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268)                    |
 
-| Position | Field               | Type         | Description                                                                 |
-|----------|---------------------|--------------|-----------------------------------------------------------------------------|
-| 0        | `version`           | `u32`        | Schema version tag (`0` for this layout). Reserved for future field changes. |
-| 1        | `round_id`          | `u64`        | Monotonically increasing round identifier                                   |
-| 2        | `status`            | `u32`        | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided |
-| 3        | `mode`              | `u32`        | Round mode: `0` = UpDown, `1` = Precision                                   |
-| 4        | `price_start`       | `u128`       | Opening price at round start (4 decimal places)                             |
-| 5        | `price_final`       | `u128`       | Settlement price from oracle, or `0` for cancelled/fallback rounds           |
-| 6        | `pool_up`           | `i128`       | Total Up-side pool at terminal time (stroops)                                |
-| 7        | `pool_down`         | `i128`       | Total Down-side pool at terminal time (stroops)                              |
-| 8        | `participant_count` | `u32`        | Total unique user participants                                               |
-| 9        | `total_pot`         | `i128`       | Total accumulated round pot (stroops)                                        |
-| 10       | `fee_amount`        | `i128`       | Protocol fees collected (stroops), `0` for non-competitive paths             |
-| 11       | `settled_at_ledger` | `u32`        | Ledger sequence number when the round was archived                           |
-| 12       | `confidence`        | `Option<u32>` | Oracle confidence in basis points (`None` for cancel / fallback; staged value for void) |
+Notes for admin cancellation (`cancel_round(reason)`): exactly one
+`("round", "summary")` event is emitted with `status = 1`, `price_final = 0`,
+`fee_amount = 0` and `confidence = 0`; the `reason` code is **not** part of the
+payload (it only gates insurance coverage eligibility). Pool sizes and the opening
+price are available from `get_archived_round(round_id)`.
 
 For dispute-enabled rounds, competitive settlement is staged before this
 terminal summary is emitted. The archive status additionally uses `3` =
 `Voided` when the permissionless refund path is selected.
+
+---
 
 ### `("round", "pending")`
 
@@ -270,9 +276,11 @@ commitments forfeit to the pot and **do** emit this loss event
 
 ---
 
-### `("round", "cancelled")`
+### `("round", "cancelled")` — legacy
 
-Emitted when an admin explicitly cancels an active round. All stakes are refunded.
+> **Legacy.** No longer emitted. Admin cancellation now emits `("round", "summary")` with `status = 1`. The table below documents the historical layout only.
+
+Previously emitted when an admin explicitly cancelled an active round. All stakes are refunded.
 
 | Position | Field       | Type   | Description                                             |
 |----------|-------------|--------|---------------------------------------------------------|
@@ -283,9 +291,11 @@ Emitted when an admin explicitly cancels an active round. All stakes are refunde
 
 ---
 
-### `("round", "fallback")`
+### `("round", "fallback")` — legacy
 
-Emitted when a round ends below the configured minimum-participants threshold.
+> **Legacy.** Superseded by `("round", "summary")` with `status = 2`.
+
+Previously emitted when a round ended below the configured minimum-participants threshold.
 All stakes are refunded; no competitive settlement occurs.
 
 | Position | Field               | Type  | Description                                         |
@@ -313,25 +323,6 @@ Applies the configured deterministic settlement policy (`OneSidedPolicy::Refund`
 | 6        | `pool_down`      | `i128` | Total Down-side pool at settlement time (in stroops)                     |
 
 ---
-
-### `("round", "summary")`
-
-Emitted when a round is resolved, cancelled, or refunded. Contains compact settlement data.
-
-| Position | Field               | Type   | Description                                                           |
-|----------|---------------------|--------|-----------------------------------------------------------------------|
-| 0        | `round_id`          | `u64`  | Round identifier                                                      |
-| 1        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                             |
-| 2        | `price_start`       | `u128` | Opening price at round start (4 dec.)                                 |
-| 3        | `price_final`       | `u128` | Settlement price (or `0` for administrative cancellation) (4 dec.)    |
-| 4        | `participant_count` | `u32`  | Total unique user participants in the round                           |
-| 5        | `total_pot`         | `i128` | Total accumulated round pot (in stroops)                              |
-| 6        | `fee_amount`        | `i128` | Total protocol fees collected from the round pot (in stroops)         |
-| 7        | `status`            | `u32`  | Round status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund   |
-| 8        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268) |
-
----
-
 
 ### `("claim", "winnings")`
 
@@ -404,6 +395,21 @@ Emitted for every admin configuration mutation when a value is actually written,
 Example payload for a windows update: `(Windows, Windows(6, 12), Windows(10, 20))`.
 
 `ConfigChangeKind` values currently include `Windows`, `MaxStake`, `MaxUserRoundExposure`, `MaxPendingWinnings`, `OracleStaleThreshold`, `OracleMaxDeviationBps`, `ProtocolFeeBps`, `MinParticipants`, `MaxPrecisionParticipants`, `MintLimit`, `ArchiveRetention`, `CloseBufferLedgers`, and `OracleQuorum`.
+
+---
+
+### `("config", "sched")`, `("config", "applied")`, `("config", "cancel")` — Timelocked config lifecycle
+
+Emitted by the timelocked configuration flow (`schedule_*`, `apply_scheduled_changes`,
+`cancel_config_change`). All three carry the same two-field payload:
+
+| Position | Field    | Type               | Description                                                                                         |
+|----------|----------|--------------------|-----------------------------------------------------------------------------------------------------|
+| 0        | `kind`   | `ConfigChangeKind` | Configuration key affected                                                                          |
+| 1        | `ledger` | `u32`              | `sched`: activation ledger. `applied`: the activation ledger that was reached. `cancel`: ledger at which the pending change was cancelled |
+
+`apply_scheduled_changes` emits `("config", "updated")` (old/new value audit) first and then
+`("config", "applied")`. A rejected apply (timelock not elapsed) emits neither.
 
 ---
 

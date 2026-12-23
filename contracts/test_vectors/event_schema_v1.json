@@ -1,0 +1,120 @@
+{
+  "$schema_note": "Golden fixture for docs/EVENT_SCHEMA.md (schema v1). Each canonical event pins its topic pair and the ordered (name, type) payload fields. tests::event_schema_golden checks this file against (a) the tables in docs/EVENT_SCHEMA.md and (b) the events the contract actually emits. A change here is a breaking indexer change: update docs/EVENT_SCHEMA.md and CHANGELOG.md in the same PR. Legacy events are no longer emitted and must be flagged as legacy in the docs.",
+  "schema_version": "v1",
+  "events": [
+    {
+      "topics": ["round", "created"],
+      "status": "canonical",
+      "scenario": "create_round",
+      "fields": [
+        { "name": "round_id", "type": "u64" },
+        { "name": "start_price", "type": "u128" },
+        { "name": "start_ledger", "type": "u32" },
+        { "name": "bet_end_ledger", "type": "u32" },
+        { "name": "end_ledger", "type": "u32" },
+        { "name": "mode", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["bet", "placed"],
+      "status": "canonical",
+      "scenario": "place_bet",
+      "fields": [
+        { "name": "user", "type": "Address" },
+        { "name": "round_id", "type": "u64" },
+        { "name": "amount", "type": "i128" },
+        { "name": "side", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["round", "summary"],
+      "status": "canonical",
+      "scenario": "cancel_round",
+      "fields": [
+        { "name": "round_id", "type": "u64" },
+        { "name": "status", "type": "u32" },
+        { "name": "mode", "type": "u32" },
+        { "name": "price_final", "type": "u128" },
+        { "name": "participant_count", "type": "u32" },
+        { "name": "total_pot", "type": "i128" },
+        { "name": "fee_amount", "type": "i128" },
+        { "name": "settled_at_ledger", "type": "u32" },
+        { "name": "confidence", "type": "u32" },
+        { "name": "fee_model", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["mint", "initial"],
+      "status": "canonical",
+      "scenario": "mint_initial",
+      "fields": [
+        { "name": "user", "type": "Address" },
+        { "name": "amount", "type": "i128" }
+      ]
+    },
+    {
+      "topics": ["claim", "winnings"],
+      "status": "canonical",
+      "scenario": null,
+      "fields": [
+        { "name": "user", "type": "Address" },
+        { "name": "amount", "type": "i128" }
+      ]
+    },
+    {
+      "topics": ["config", "sched"],
+      "status": "canonical",
+      "scenario": "config_sched",
+      "fields": [
+        { "name": "kind", "type": "ConfigChangeKind" },
+        { "name": "ledger", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["config", "applied"],
+      "status": "canonical",
+      "scenario": "config_applied",
+      "fields": [
+        { "name": "kind", "type": "ConfigChangeKind" },
+        { "name": "ledger", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["config", "cancel"],
+      "status": "canonical",
+      "scenario": "config_cancel",
+      "fields": [
+        { "name": "kind", "type": "ConfigChangeKind" },
+        { "name": "ledger", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["template", "applied"],
+      "status": "canonical",
+      "scenario": "template_applied",
+      "fields": [
+        { "name": "round_id", "type": "u64" },
+        { "name": "start_price", "type": "u128" },
+        { "name": "mode", "type": "u32" }
+      ]
+    },
+    {
+      "topics": ["round", "cancelled"],
+      "status": "legacy",
+      "scenario": "cancel_round",
+      "fields": []
+    },
+    {
+      "topics": ["round", "resolved"],
+      "status": "legacy",
+      "scenario": null,
+      "fields": []
+    },
+    {
+      "topics": ["round", "fallback"],
+      "status": "legacy",
+      "scenario": null,
+      "fields": []
+    }
+  ]
+}
