@@ -42,6 +42,11 @@ pub fn _is_gov_approver_set(env: &Env) -> bool {
 }
 
 /// Configures the secondary governance approver (admin only).
+///
+/// The approver must be a distinct key from the admin (Issue #968). Setting
+/// the admin as its own approver would collapse dual control into one key,
+/// so the call is rejected with [`ContractError::GovUnauthorized`] (code 83)
+/// before any storage write.
 pub fn set_gov_approver(env: Env, approver: Address) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
     let admin: Address = env
@@ -50,6 +55,16 @@ pub fn set_gov_approver(env: Env, approver: Address) -> Result<(), ContractError
         .get(&DataKeyCore::Admin)
         .ok_or(ContractError::AdminNotSet)?;
     admin.require_auth();
+
+    if approver == admin {
+        _emit_action_rejected(
+            &env,
+            &admin,
+            symbol_short!("appr_set"),
+            ContractError::GovUnauthorized,
+        );
+        return Err(ContractError::GovUnauthorized);
+    }
 
     let key = DataKeyCore::GovApprover;
     env.storage().persistent().set(&key, &approver);
