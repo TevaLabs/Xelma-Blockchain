@@ -1084,7 +1084,7 @@ fn test_create_next_from_template_requires_template() {
     client.update_oracle_heartbeat(&0u32);
 
     let result = client.try_create_next_from_template();
-    assert_eq!(result, Err(Ok(ContractError::CommitmentNotFound)));
+    assert_eq!(result, Err(Ok(ContractError::NoRoundTemplate)));
     assert_eq!(client.get_active_round(), None);
 }
 
@@ -1249,6 +1249,66 @@ fn test_create_next_from_template_after_clear_fails() {
     client.clear_round_template();
 
     let result = client.try_create_next_from_template();
-    assert_eq!(result, Err(Ok(ContractError::CommitmentNotFound)));
+    assert_eq!(result, Err(Ok(ContractError::NoRoundTemplate)));
     assert_eq!(client.get_active_round(), None);
+}
+
+/// Happy path after clear/set (issue #979): a cleared template cannot
+/// create a round (`NoRoundTemplate`, code 65), but setting a Precision
+/// template afterwards lets the template path create the round with the
+/// template's mode and start price — and that path still cannot bypass
+/// the active-round guard.
+#[test]
+fn test_round_template_clear_then_set_precision_creates_round() {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+
+    // Set, then clear: the template path must now fail with
+    // NoRoundTemplate (code 65) and create nothing.
+    client.set_round_template(&1_5000000u128, &Some(1));
+    client.clear_round_template();
+    assert_eq!(client.get_round_template(), None);
+
+    let result = client.try_create_next_from_template();
+    assert_eq!(result, Err(Ok(ContractError::NoRoundTemplate)));
+    assert_eq!(client.get_active_round(), None);
+
+    // Set a fresh Precision template (different price, so the round below
+    // can only have come from this template) and create through the
+    // template path, which delegates to `create_round`.
+    client.set_round_template(&2_5000000u128, &Some(1));
+    let round_id = client.create_next_from_template();
+
+    // Snapshot events before any further client call clears the log.
+    let events = env.events().all();
+    let applied_event = events.iter().any(|e| {
+        let (_c, topics, _d) = e;
+        topics.len() == 2
+            && topics.get(0).unwrap().try_into_val(&env) == Ok(symbol_short!("template"))
+            && topics.get(1).unwrap().try_into_val(&env) == Ok(symbol_short!("applied"))
+    });
+    assert!(
+        applied_event,
+        "create_next_from_template must emit template/applied"
+    );
+
+    let round = client
+        .get_active_round()
+        .expect("template round must be active");
+    assert_eq!(round.round_id, round_id);
+    assert_eq!(round.price_start, 2_5000000u128);
+    assert_eq!(round.mode, RoundMode::Precision);
+
+    // The template must not bypass the active-round guard: a second
+    // template creation fails and leaves the running round untouched.
+    let result = client.try_create_next_from_template();
+    assert_eq!(result, Err(Ok(ContractError::RoundAlreadyActive)));
+    assert_eq!(client.get_active_round(), Some(round));
 }
