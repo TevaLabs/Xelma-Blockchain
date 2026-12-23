@@ -130,45 +130,33 @@ refunded, or on cancellation/fallback refund paths.
 ---
 
 ### `("round", "summary")`
-### `("round", "resolved")`
-
-Emitted when a round is settled competitively by the oracle.
-
-| Position | Field         | Type   | Description                                      |
-|----------|---------------|--------|--------------------------------------------------|
-| 0        | `round_id`    | `u64`  | Round that was resolved                          |
-| 1        | `final_price` | `u128` | Closing price reported by the oracle (4 dec.)    |
-| 2        | `mode`        | `u32`  | Round mode: `0` = UpDown, `1` = Precision        |
-| 3        | `protocol_fee_bps` | `Option<u32>` | Active protocol fee in basis points (if set)     |
-| 4        | `precision_payout_policy` | `u32` | Payout distribution policy used for Precision round: `0` = Equal, `1` = StakeWeighted |
-
----
 
 Emitted exactly once per terminal round transition — competitive resolution,
 admin cancellation, or min-participants fallback. Replaces the previously
-separate `("round", "resolved")`, `("round", "cancelled")`, and
-`("round", "fallback")` events.
+separate legacy `("round", "resolved")`, `("round", "cancelled")`, and
+`("round", "fallback")` topics, which are no longer emitted.
 
 This is the **canonical terminal round event**. Indexers should listen for
 `("round", "summary")` and ignore legacy topic names.
 
-The payload carries the full terminal state of the round:
+The payload carries the full terminal state of the round. The ten fields are
+published positionally in exactly this order:
 
-| Position | Field               | Type         | Description                                                                 |
-|----------|---------------------|--------------|-----------------------------------------------------------------------------|
-| 0        | `version`           | `u32`        | Schema version tag (`0` for this layout). Reserved for future field changes. |
-| 1        | `round_id`          | `u64`        | Monotonically increasing round identifier                                   |
-| 2        | `status`            | `u32`        | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided |
-| 3        | `mode`              | `u32`        | Round mode: `0` = UpDown, `1` = Precision                                   |
-| 4        | `price_start`       | `u128`       | Opening price at round start (4 decimal places)                             |
-| 5        | `price_final`       | `u128`       | Settlement price from oracle, or `0` for cancelled/fallback rounds           |
-| 6        | `pool_up`           | `i128`       | Total Up-side pool at terminal time (stroops)                                |
-| 7        | `pool_down`         | `i128`       | Total Down-side pool at terminal time (stroops)                              |
-| 8        | `participant_count` | `u32`        | Total unique user participants                                               |
-| 9        | `total_pot`         | `i128`       | Total accumulated round pot (stroops)                                        |
-| 10       | `fee_amount`        | `i128`       | Protocol fees collected (stroops), `0` for non-competitive paths             |
-| 11       | `settled_at_ledger` | `u32`        | Ledger sequence number when the round was archived                           |
-| 12       | `confidence`        | `Option<u32>` | Oracle confidence in basis points (`None` for cancel / fallback; staged value for void) |
+| Position | Field               | Type   | Description                                                                 |
+|----------|---------------------|--------|-----------------------------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Monotonically increasing round identifier                                   |
+| 1        | `status`            | `u32`  | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided |
+| 2        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                                   |
+| 3        | `price_final`       | `u128` | Settlement price from the oracle, or `0` for cancelled/fallback rounds       |
+| 4        | `participant_count` | `u32`  | Total unique user participants                                               |
+| 5        | `total_pot`         | `i128` | Total accumulated round pot (stroops)                                        |
+| 6        | `fee_amount`        | `i128` | Protocol fees collected (stroops); `0` for non-competitive paths             |
+| 7        | `settled_at_ledger` | `u32`  | Ledger sequence number when the round was archived                           |
+| 8        | `confidence`        | `u32`  | Oracle confidence in basis points; `0` when absent (cancel / fallback)       |
+| 9        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268)        |
+
+`price_start`, `pool_up` and `pool_down` are **not** part of this payload; read
+them from the archived round summary (`ArchivedRoundSummary`) if needed.
 
 For dispute-enabled rounds, competitive settlement is staged before this
 terminal summary is emitted. The archive status additionally uses `3` =
@@ -270,16 +258,25 @@ commitments forfeit to the pot and **do** emit this loss event
 
 ---
 
-### `("round", "cancelled")`
+### Round cancellation
 
-Emitted when an admin explicitly cancels an active round. All stakes are refunded.
+`cancel_round` does **not** emit a `("round", "cancelled")` topic. It emits the
+canonical `("round", "summary")` event with `status = 1` (`Cancelled`), after
+one `("payout", "outcome")` refund record per participant. All stakes are
+refunded and the payload fields keep the ordering documented above:
 
-| Position | Field       | Type   | Description                                             |
-|----------|-------------|--------|---------------------------------------------------------|
-| 0        | `round_id`  | `u64`  | Round that was cancelled                                |
-| 1        | `reason`    | `u32`  | Admin-supplied reason code (application-defined)        |
-| 2        | `pool_up`   | `i128` | Total Up-side pool at cancellation time (in stroops)    |
-| 3        | `pool_down` | `i128` | Total Down-side pool at cancellation time (in stroops)  |
+| Position | Field               | Value on cancellation                                                          |
+|----------|---------------------|--------------------------------------------------------------------------------|
+| 0        | `round_id`          | The cancelled round                                                            |
+| 1        | `status`            | `1` (`Cancelled`)                                                              |
+| 2        | `mode`              | `0` = UpDown, `1` = Precision                                                  |
+| 3        | `price_final`       | `0`                                                                            |
+| 4        | `participant_count` | Number of refunded participants                                                |
+| 5        | `total_pot`         | `pool_up + pool_down` for UpDown; `0` for Precision (positions cleared first)  |
+| 6        | `fee_amount`        | `0`                                                                            |
+| 7        | `settled_at_ledger` | Ledger at which the cancellation was applied                                   |
+| 8        | `confidence`        | `0`                                                                            |
+| 9        | `fee_model`         | Active fee model at cancellation time                                          |
 
 ---
 
@@ -316,19 +313,9 @@ Applies the configured deterministic settlement policy (`OneSidedPolicy::Refund`
 
 ### `("round", "summary")`
 
-Emitted when a round is resolved, cancelled, or refunded. Contains compact settlement data.
-
-| Position | Field               | Type   | Description                                                           |
-|----------|---------------------|--------|-----------------------------------------------------------------------|
-| 0        | `round_id`          | `u64`  | Round identifier                                                      |
-| 1        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                             |
-| 2        | `price_start`       | `u128` | Opening price at round start (4 dec.)                                 |
-| 3        | `price_final`       | `u128` | Settlement price (or `0` for administrative cancellation) (4 dec.)    |
-| 4        | `participant_count` | `u32`  | Total unique user participants in the round                           |
-| 5        | `total_pot`         | `i128` | Total accumulated round pot (in stroops)                              |
-| 6        | `fee_amount`        | `i128` | Total protocol fees collected from the round pot (in stroops)         |
-| 7        | `status`            | `u32`  | Round status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund   |
-| 8        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268) |
+See the canonical [round summary definition](#round-summary) above. The payload
+is always the ten-field layout documented there, regardless of whether the
+terminal status is `Resolved`, `Cancelled`, `FallbackRefund` or `Voided`.
 
 ---
 
