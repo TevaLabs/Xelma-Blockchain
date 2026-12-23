@@ -828,6 +828,25 @@ Operators and monitoring dashboards should:
 
 ---
 
+## 10. Dispute window & finalize SLA (Issue #974)
+
+When `dispute_ledgers > 0`, `resolve_round` stages a `PendingOutcome` and emits
+`("round","pending")`; it does **not** pay out immediately. Operators/keepers must
+monitor and close pending rounds:
+
+- **Before deadline** (`current_ledger < deadline_ledger`): `void_round(round_id)`
+  refunds full stakes (no fee). Use only for approved incident response.
+- **At/after deadline** (`current_ledger >= deadline_ledger`): `finalize_round(round_id)`
+  applies normal settlement/fees. This is the normal keeper path.
+
+Operational checklist, commands, failure modes (`#16 RoundNotEnded`,
+`#10 NoActiveRound`, `#27 RoundNotCancellable`, `#22 ContractPaused`), and
+monitoring SLOs: see [OPS_DISPUTE_FINALIZE_PLAYBOOK.md](OPS_DISPUTE_FINALIZE_PLAYBOOK.md).
+Event payloads: [EVENT_SCHEMA.md](EVENT_SCHEMA.md) (`round/pending`, `round/voided`,
+`round/finalized`, `round/summary`).
+
+---
+
 ## Related Documents
 
 | Document | Contents |

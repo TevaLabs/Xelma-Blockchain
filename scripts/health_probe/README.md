@@ -200,6 +200,23 @@ groups:
           summary: "Xelma health probe failed for {{ $labels.instance }}"
 ```
 
+## Dispute finalize hook (Issue #974)
+
+This probe checks pause/oracle/round/schema health only; it does **not** detect pending dispute outcomes (`round/pending` without terminal finalize/void). For dispute-window operations:
+
+- Monitor `("round","pending")`, `("round","finalized")`, `("round","voided")` events per [docs/EVENT_SCHEMA.md](../../docs/EVENT_SCHEMA.md).
+- Alert when a pending outcome is past `deadline_ledger + grace` (keeper SLA breach).
+- Runbook: [docs/OPS_DISPUTE_FINALIZE_PLAYBOOK.md](../../docs/OPS_DISPUTE_FINALIZE_PLAYBOOK.md).
+
+Example watcher skeleton (cron/CI):
+
+```bash
+# capture cursor externally; alert on overdue pending rounds
+stellar events --id "$CONTRACT_ID" --network "$NETWORK" --start-ledger "$CURSOR" --output json \
+  | jq -e '[.[] | select(.topic|tostring|test("round"))] | length == 0' >/dev/null || true
+# Replace the `true` with your overdue-pending detector + exit 1 on SLA breach.
+```
+
 ## Related
 
 - [`contracts/src/admin.rs`](../contracts/src/admin.rs) — `get_protocol_health()` implementation
