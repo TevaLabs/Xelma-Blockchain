@@ -3,7 +3,11 @@
 //! lifetime leaderboard, archive-on-reset, scoped queries, and boundaries.
 
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use crate::errors::ContractError;
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Address, Env,
+};
 
 fn setup_contract(env: &Env) -> (VirtualTokenContractClient<'_>, Address, Address, Address) {
     let contract_id = env.register(VirtualTokenContract, ());
@@ -267,4 +271,87 @@ fn test_season_boundary_consecutive_resets_keep_independent_archives() {
 
     // Season 3 (active) is empty.
     assert_eq!(client.get_season_leaderboard_by_wins(&3, &0, &10).len(), 0);
+}
+
+// ─── Epoch mint budget is season-independent (Issue #980) ─────────────────────
+
+/// Mirrors `common::EPOCH_LEDGERS` — the faucet budget rolls with the epoch,
+/// never with the leaderboard season.
+const EPOCH_LEDGERS: u32 = 1440;
+/// vXLM handed to every first-time minter by `mint_initial`.
+const MINT_INITIAL_AMOUNT: i128 = 1000_0000000;
+
+/// Amount already consumed from the current epoch's faucet budget
+/// (`EpMintCsm`, temporary storage).
+fn epoch_consumed(env: &Env, contract_id: &Address) -> i128 {
+    env.as_contract(contract_id, || {
+        env.storage()
+            .temporary()
+            .get(&soroban_sdk::symbol_short!("EpMintCsm"))
+            .unwrap_or(0)
+    })
+}
+
+#[test]
+fn test_season_reset_does_not_clear_epoch_mint_budget() {
+    let env = Env::default();
+    let (client, contract_id, _admin, _oracle) = setup_contract(&env);
+
+    // Two mints of headroom.
+    client.set_epoch_mint_budget(&(2 * MINT_INITIAL_AMOUNT));
+    client.mint_initial(&Address::generate(&env));
+    client.mint_initial(&Address::generate(&env));
+    assert_eq!(
+        client.get_epoch_mint_budget(),
+        2 * MINT_INITIAL_AMOUNT,
+        "budget should be stored as configured"
+    );
+    assert_eq!(
+        epoch_consumed(&env, &contract_id),
+        2 * MINT_INITIAL_AMOUNT,
+        "both mints should be charged to the current epoch"
+    );
+
+    // Season resets archive rankings only. They must not hand out a fresh
+    // faucet allowance inside the same epoch.
+    client.reset_leaderboard_season();
+    client.reset_leaderboard_season();
+    assert_eq!(client.get_current_season_id(), 3);
+
+    assert_eq!(
+        client.get_epoch_mint_budget(),
+        2 * MINT_INITIAL_AMOUNT,
+        "season reset must not rewrite the admin-owned epoch budget"
+    );
+    assert_eq!(
+        epoch_consumed(&env, &contract_id),
+        2 * MINT_INITIAL_AMOUNT,
+        "season reset must not clear or rewind the epoch mint counter"
+    );
+
+    // Still exhausted: resetting the season is not a way around the cap.
+    let user = Address::generate(&env);
+    let exhausted = match client.try_mint_initial(&user) {
+        Err(Ok(e)) => e,
+        _ => panic!("resetting the season must not reopen the exhausted faucet"),
+    };
+    assert_eq!(
+        exhausted,
+        soroban_sdk::Error::from_contract_error(ContractError::EpochBudgetExceeded as u32)
+    );
+
+    // Only crossing an epoch boundary rolls the counter — that part is intended.
+    env.ledger().with_mut(|li| {
+        li.sequence_number += EPOCH_LEDGERS;
+    });
+    assert_eq!(client.mint_initial(&user), MINT_INITIAL_AMOUNT);
+    assert_eq!(epoch_consumed(&env, &contract_id), MINT_INITIAL_AMOUNT);
+
+    // …and another season reset on top of the new epoch still does not roll it.
+    client.reset_leaderboard_season();
+    assert_eq!(
+        epoch_consumed(&env, &contract_id),
+        MINT_INITIAL_AMOUNT,
+        "season reset in a new epoch must not reset that epoch's consumption"
+    );
 }

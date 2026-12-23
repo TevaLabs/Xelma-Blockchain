@@ -110,7 +110,12 @@ export function wrapContractError(err: unknown): Error {
     }
     if (code === undefined && "message" in err) {
       const msg = String((err as Record<string, unknown>).message);
-      const match = msg.match(/contract error code (\d+)/);
+      // Soroban surfaces contract failures either as the human-readable
+      // "contract error code 79" or as the raw host error
+      // "HostError: Error(Contract, #79)". Both must map to the typed class.
+      const match =
+        msg.match(/contract error code\s*#?(\d+)/i) ??
+        msg.match(/Error\(Contract,\s*#(\d+)\)/i);
       if (match) code = parseInt(match[1], 10);
     }
   }
@@ -314,4 +319,33 @@ export function decodeAccessPolicy(
   }
   const canBet = state !== "Denylisted" && (!allowlistMode || state === "Allowlisted");
   return { allowlistMode, state, canBet };
+}
+
+/**
+ * Preflights an access-gated entrypoint and throws instead of returning a flag.
+ *
+ * The on-chain `_enforce_access_control` gate guards the entrypoints that spend
+ * new value: `place_bet`, `place_precision_bet`, `commit_prediction`,
+ * `reveal_prediction`, `cash_out_early` and `mint_initial`. Wallets that want
+ * the denial to surface as the contract's own error — `AccessDenied`, contract
+ * error code 79 — can call this with `get_access_policy`'s result before
+ * simulating the transaction.
+ *
+ * Settlement payouts are deliberately out of scope: `claim_winnings` and
+ * `claim_many` are not access-gated (a denylist must never freeze a user's
+ * existing balance), so do not run this on the claim paths.
+ *
+ * @example
+ * const policy = await client.get_access_policy({ user });
+ * assertAccessGranted(policy.result as [boolean, number]); // throws AccessDeniedError
+ * const tx = await client.cash_out_early({ user });
+ *
+ * @throws {AccessDeniedError} when the policy would reject the call (code 79)
+ */
+export function assertAccessGranted(
+  raw: readonly [boolean, number | AccessStateName | { tag: AccessStateName }],
+): AccessPolicy {
+  const policy = decodeAccessPolicy(raw);
+  if (!policy.canBet) throw new AccessDeniedError();
+  return policy;
 }

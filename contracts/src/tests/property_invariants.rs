@@ -9,6 +9,7 @@
 //!   settlement path including fee=0 and fee>0 cases.
 
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
+use crate::errors::ContractError;
 use crate::types::{
     BetSide, DataKeyCore, DataKeyScoped, OraclePayload, PrecisionPrediction, Round, UserPosition,
     UserStats,
@@ -668,5 +669,112 @@ proptest! {
         prop_assert_eq!(sum_refunds, total_pot,
             "Cancel refund conservation violated: refunds={} pot={}",
             sum_refunds, total_pot);
+    }
+}
+
+// ─── Faucet epoch mint budget across season reset (Issue #980) ────────────────
+
+/// vXLM handed to every first-time minter by `mint_initial`.
+const MINT_INITIAL_AMOUNT: i128 = 1000_0000000;
+
+/// Reads the temporary bookkeeping `mint_initial` uses to enforce the epoch
+/// faucet budget: `(epoch_id_the_counter_belongs_to, amount_consumed_in_it)`.
+///
+/// Both keys live in temporary storage under short symbols
+/// (`EpMintEpc` / `EpMintCsm`) because they are re-created every epoch; the
+/// budget itself (`EpMintBgt`) lives in instance storage and is admin-owned.
+fn epoch_mint_state(env: &Env, contract_id: &Address) -> (u32, i128) {
+    env.as_contract(contract_id, || {
+        let epoch: u32 = env
+            .storage()
+            .temporary()
+            .get(&soroban_sdk::symbol_short!("EpMintEpc"))
+            .unwrap_or(0);
+        let consumed: i128 = env
+            .storage()
+            .temporary()
+            .get(&soroban_sdk::symbol_short!("EpMintCsm"))
+            .unwrap_or(0);
+        (epoch, consumed)
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Invariant I15 (PROTOCOL_SPEC.md): the faucet's epoch mint budget and the
+    /// amount already consumed in the current epoch are *season-independent*.
+    ///
+    /// `reset_leaderboard_season` archives rankings and advances `SeasonId`; it
+    /// must never clear `EpMintCsm`/`EpMintEpc` or rewrite `EpMintBgt`. If it
+    /// did, an attacker could reset the season to buy themselves a fresh faucet
+    /// allowance inside the same epoch — exactly the sybil drain the budget
+    /// exists to cap.
+    ///
+    /// The test fails on either regression:
+    ///  * the consumed counter is wiped (remaining allowance appears larger), or
+    ///  * the budget value changes / resets.
+    #[test]
+    fn season_reset_preserves_epoch_mint_budget(
+        budget_mints in 1u32..=4u32,
+        mints_before_raw in 0u32..=4u32,
+        resets in 0u32..=3u32,
+    ) {
+        let budget = (budget_mints as i128) * MINT_INITIAL_AMOUNT;
+        let mints_before = mints_before_raw.min(budget_mints);
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        client.initialize(&admin, &oracle);
+        client.set_epoch_mint_budget(&budget);
+
+        for _ in 0..mints_before {
+            let user = Address::generate(&env);
+            client.mint_initial(&user);
+        }
+
+        let budget_before = client.get_epoch_mint_budget();
+        let (epoch_before, consumed_before) = epoch_mint_state(&env, &contract_id);
+        prop_assert_eq!(budget_before, budget);
+        prop_assert_eq!(consumed_before, (mints_before as i128) * MINT_INITIAL_AMOUNT);
+
+        let season_before = client.get_current_season_id();
+        for _ in 0..resets {
+            client.reset_leaderboard_season();
+        }
+        prop_assert_eq!(client.get_current_season_id(), season_before + resets);
+
+        // Admin-owned budget is untouched by a season reset.
+        prop_assert_eq!(client.get_epoch_mint_budget(), budget_before);
+
+        // Epoch counter is untouched too: same epoch, same consumption.
+        let (epoch_after, consumed_after) = epoch_mint_state(&env, &contract_id);
+        prop_assert_eq!(epoch_after, epoch_before);
+        prop_assert_eq!(
+            consumed_after,
+            consumed_before,
+            "season reset cleared/rewound the epoch mint counter (consumed {} -> {})",
+            consumed_before,
+            consumed_after
+        );
+
+        // …so the remaining allowance is exactly what it was before the resets:
+        // the last permitted mint still succeeds and the next one is rejected.
+        for _ in mints_before..budget_mints {
+            let user = Address::generate(&env);
+            prop_assert_eq!(client.mint_initial(&user), MINT_INITIAL_AMOUNT);
+        }
+        let overflow = match client.try_mint_initial(&Address::generate(&env)) {
+            Err(Ok(e)) => e,
+            _ => return Err(TestCaseError::fail("expected EpochBudgetExceeded")),
+        };
+        prop_assert_eq!(
+            overflow,
+            soroban_sdk::Error::from_contract_error(ContractError::EpochBudgetExceeded as u32)
+        );
     }
 }
