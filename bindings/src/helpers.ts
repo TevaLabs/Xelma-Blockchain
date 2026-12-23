@@ -81,6 +81,50 @@ export class AccessDeniedError extends XelmaError {
   }
 }
 
+export class DisputeWindowExpiredError extends XelmaError {
+  constructor() {
+    super(
+      "The dispute window has expired or is not configured",
+      91,
+      "DisputeWindowExpired",
+    );
+    this.name = "DisputeWindowExpiredError";
+  }
+}
+
+export class ClaimLockedError extends XelmaError {
+  constructor() {
+    super(
+      "Claim is locked until the dispute window elapses",
+      92,
+      "ClaimLocked",
+    );
+    this.name = "ClaimLockedError";
+  }
+}
+
+export class InsuranceInvalidSplitError extends XelmaError {
+  constructor() {
+    super(
+      "Insurance payout split does not sum to the covered balance",
+      99,
+      "InsuranceInvalidSplit",
+    );
+    this.name = "InsuranceInvalidSplitError";
+  }
+}
+
+export class InsuranceInsufficientFundError extends XelmaError {
+  constructor() {
+    super(
+      "Insurance backstop fund has insufficient balance to cover the claim",
+      100,
+      "InsuranceInsufficientFund",
+    );
+    this.name = "InsuranceInsufficientFundError";
+  }
+}
+
 // ─── Error Mapping ─────────────────────────────────────────────
 
 const ERROR_CODE_TO_CLASS: Record<number, new () => XelmaError> = {
@@ -92,6 +136,10 @@ const ERROR_CODE_TO_CLASS: Record<number, new () => XelmaError> = {
   29: ExposureCapExceededError,
   65: NoRoundTemplateError,
   79: AccessDeniedError,
+  91: DisputeWindowExpiredError,
+  92: ClaimLockedError,
+  99: InsuranceInvalidSplitError,
+  100: InsuranceInsufficientFundError,
 };
 
 /**
