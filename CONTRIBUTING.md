@@ -69,6 +69,7 @@ sent back for detail before they are picked up.
    - `cargo fmt --all -- --check`
    - `cd bindings && npm ci && npm run build`
    - `cd bindings && npm run test:parity` (ABI drift check; mirrors the CI `bindings-test` job)
+   - `python3 scripts/check_spec_drift.py --error-codes` (error code drift check; mirrors the CI `spec-error-drift` job). When you add, remove or renumber a `ContractError` variant in `contracts/src/errors.rs`, update the error code table in `PROTOCOL_SPEC.md` to match. `python3 -m unittest scripts/test_check_spec_drift.py` tests the checker itself.
 
 Before opening a PR, consult [`docs/CONTRIBUTOR_TASK_MATRIX.md`](./docs/CONTRIBUTOR_TASK_MATRIX.md) for task-type-specific test and evidence requirements.
 
