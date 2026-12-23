@@ -69,6 +69,7 @@ sent back for detail before they are picked up.
    - `cargo fmt --all -- --check`
    - `cd bindings && npm ci && npm run build`
    - `cd bindings && npm run test:parity` (ABI drift check; mirrors the CI `bindings-test` job)
+   - `./scripts/check_wasm_size.sh` (WASM size budget check; mirrors the CI `wasm-size-gate` job — see [`docs/wasm-size-budget.md`](./docs/wasm-size-budget.md). When building manually, use `cargo rustc --manifest-path=contracts/Cargo.toml --crate-type=cdylib --target=wasm32v1-none --release --locked` instead of plain `cargo build`, which also compiles the `rlib` crate-type and roughly doubles the WASM size.)
 
 Before opening a PR, consult [`docs/CONTRIBUTOR_TASK_MATRIX.md`](./docs/CONTRIBUTOR_TASK_MATRIX.md) for task-type-specific test and evidence requirements.
 
