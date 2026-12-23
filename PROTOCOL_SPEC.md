@@ -403,3 +403,50 @@ When changing protocol behavior:
 4. Update `docs/EVENT_SCHEMA.md` for event changes.
 5. Update `MIGRATION.md` for breaking ABI, storage, event, or error changes.
 6. Regenerate and validate TypeScript bindings for public ABI changes.
+
+## Participant Access Control Matrix (Current Behavior — Policy Pending Maintainer Confirmation)
+
+> **Status:** Documents **current behavior as implemented** in `contracts/src/access_control.rs`, `contracts/src/betting.rs`, and `contracts/src/settlement.rs`. Intended minting and cash-out policy is pending maintainer confirmation (see open policy questions below).
+
+### Gate Placement and Caller/Recipient Binding
+
+`_enforce_access_control(env, user)` enforces:
+1. If `DataKeyScoped::Denylisted(user)` is present, return `Err(ContractError::AccessDenied)` (code `79`) regardless of `AccessControlEnabled`.
+2. Else if `DataKeyCore::AccessControlEnabled` is `true` and `DataKeyScoped::Allowlisted(user)` is absent, return `Err(ContractError::AccessDenied)` (code `79`).
+3. Otherwise return `Ok(())` (default open).
+
+| Entrypoint | Calls `_enforce_access_control`? | Rejection behaviour | Caller vs recipient |
+|---|---|---|---|
+| `mint_initial(user)` | **Yes** (`betting.rs`) — runs before existing-balance short-circuit | `panic_with_error!(AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, credits `Balance(user)` |
+| `place_bet(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `place_precision_prediction(user, ...)` / `predict_price(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `commit_prediction(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `reveal_prediction(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, reveals `user`'s commit |
+| `cash_out_early(user)` | **Yes** (`betting.rs`) — runs before config/round/position checks | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, credits `PendingWinnings(user)` |
+| `claim_winnings(user)` | **No** (`settlement.rs`) | N/A (gated only by schema, `user.require_auth()`, and `RuntimeMode != FullyPaused`) | `user.require_auth()`, credits `Balance(user)` or token payout to `user` |
+| `claim_many(users)` | **No** (`settlement.rs`) | N/A (gated only by schema, `RuntimeMode != FullyPaused`, batch cap/dedup, and per-user `require_auth()`) | Per-user `require_auth()`, credits each `user` |
+
+No entrypoint checks `_enforce_access_control` on one address while minting, betting, or claiming to a different recipient address.
+
+### Behavior Matrix by Access-Control State
+
+| Access-control state / caller status | `mint_initial` | Bet / Predict / Commit / Reveal | `claim_winnings` / `claim_many` | `cash_out_early` |
+|---|---|---|---|---|
+| **Uninitialized** (pre-`initialize`; defaults) | **Allowed** (`1000 vXLM`) | Passes gate; fails `NoActiveRound` (no round can exist yet) | **Allowed** (`0` when no pending) | Passes gate; fails `EarlyCashoutDisabled` |
+| **Allowlist disabled (`false`), neither list** (default open) | **Allowed** | **Allowed** | **Allowed** | **Allowed** (when enabled, Up/Down, Running phase, position exists) |
+| **Allowlist disabled (`false`), allowlisted** | **Allowed** | **Allowed** | **Allowed** | **Allowed** |
+| **Allowlist disabled (`false`), denylisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Allowlist enabled (`true`), allowlisted** | **Allowed** | **Allowed** | **Allowed** | **Allowed** |
+| **Allowlist enabled (`true`), not allowlisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Allowlist enabled (`true`), denylisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Both markers in storage** (disabled or enabled) | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **`Admin` / `Oracle` caller** (no implicit exemption) | Same as regular caller above (rejected unless open or allowlisted and not denylisted) | Same as regular caller above | **Allowed** | Same as regular caller above |
+
+### Open Policy Questions (Current Behavior; Policy Pending Maintainer Confirmation)
+
+1. **Hackathon faucet (`mint_initial`) — open mint vs. gated mint (Issue #993):**
+   - **Current behavior:** `mint_initial` calls `_enforce_access_control`. In allowlist mode, non-allowlisted addresses cannot mint `1000 vXLM`; in open mode, anyone not on the denylist can mint (fresh keys can still bypass a per-address denylist in open mode).
+   - **Pending maintainer confirmation:** Should `mint_initial` remain gated by `_enforce_access_control` (preventing unauthorized/denylisted accounts from holding virtual balances in private/allowlisted deployments), or be an open hackathon faucet while gating only betting/cash-out (so users can mint/inspect balances prior to allowlisting)?
+2. **Post-bet exclusion on `cash_out_early` and `reveal_prediction`:**
+   - **Current behavior:** `claim_winnings` and `claim_many` are ungated, allowing excluded (denylisted or de-allowlisted) users to withdraw settled winnings and cancellation/void refunds. By contrast, `cash_out_early` and `reveal_prediction` are gated by `_enforce_access_control`, blocking an excluded user from exiting early during the `Running` phase or revealing a previously committed prediction.
+   - **Pending maintainer confirmation:** Confirm whether blocking `cash_out_early` and `reveal_prediction` for users excluded mid-round is intended, or if existing position/commitment holders should be allowed to exit/reveal while only new entries are blocked.
