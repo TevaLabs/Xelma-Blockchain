@@ -106,15 +106,18 @@ demonstrably closed.
 **Security clippy — run before every security PR:**
 
 ```bash
-cargo clippy --workspace --all-targets --locked -- \
+cargo clippy --package xelma-contract --lib --locked -- \
   -D clippy::unwrap_used \
   -D clippy::expect_used \
   -D clippy::panic \
-  -D clippy::integer_arithmetic \
   -W clippy::arithmetic_side_effects \
   -W clippy::cast_possible_truncation \
   -W clippy::cast_sign_loss
 ```
+
+> **CI enforcement (`Security Clippy (deny-list)` in `.github/workflows/ci.yml`):**
+> - **Required (hard-fail on PRs):** `-D clippy::unwrap_used`, `-D clippy::expect_used`, and `-D clippy::panic` on `xelma-contract --lib`. Any exception must be explicitly justified with an inline `#[allow(...)]` comment.
+> - **Advisory (non-blocking warning report on general PRs, required clean on security/economics PRs):** `-D clippy::arithmetic_side_effects` (the modern replacement for `clippy::integer_arithmetic`), `-W clippy::cast_possible_truncation`, and `-W clippy::cast_sign_loss`. Security PRs must triage and resolve any new warnings in touched paths before merge.
 
 **Definition of done:**
 - Negative test exists for the specific attack vector, asserting the correct error

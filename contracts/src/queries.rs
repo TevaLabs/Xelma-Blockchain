@@ -675,9 +675,13 @@ pub fn simulate_payout(env: Env, final_price: u128) -> Result<SimulationResult, 
 
                     if let Some(pred) = pred_opt {
                         let diff = if pred.predicted_price >= final_price {
-                            pred.predicted_price.checked_sub(final_price).unwrap()
+                            pred.predicted_price
+                                .checked_sub(final_price)
+                                .ok_or(ContractError::Overflow)?
                         } else {
-                            final_price.checked_sub(pred.predicted_price).unwrap()
+                            final_price
+                                .checked_sub(pred.predicted_price)
+                                .ok_or(ContractError::Overflow)?
                         };
 
                         match min_diff {
@@ -778,11 +782,7 @@ pub fn simulate_payout(env: Env, final_price: u128) -> Result<SimulationResult, 
                     let mut outcome_type = UserOutcomeType::Loss;
                     let is_winner = is_winner_mask.get(i).unwrap_or(false);
                     let amt = user_amounts.get(i).unwrap_or(0);
-                    let pred_price = if i < preds.len() {
-                        preds.get(i).unwrap().predicted_price
-                    } else {
-                        0
-                    };
+                    let pred_price = preds.get(i).map(|p| p.predicted_price).unwrap_or(0);
 
                     if winners.is_empty() {
                         payout = amt; // refund

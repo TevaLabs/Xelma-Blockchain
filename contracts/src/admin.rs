@@ -230,10 +230,11 @@ pub fn clear_next_schema(env: Env) -> Result<(), ContractError> {
     admin.require_auth();
 
     let key = DataKeyCore::NextSchemaVersion;
-    if !env.storage().persistent().has(&key) {
-        return Err(ContractError::UnsupportedSchemaVersion);
-    }
-    let previous: u32 = env.storage().persistent().get(&key).unwrap();
+    let previous: u32 = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(ContractError::UnsupportedSchemaVersion)?;
     env.storage().persistent().remove(&key);
 
     #[allow(deprecated)]
