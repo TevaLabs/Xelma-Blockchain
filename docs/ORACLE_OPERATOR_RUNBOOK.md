@@ -454,10 +454,11 @@ and requires a quorum of feeds to agree.
    - `("round", "resolved")` — standard resolved event.
    - If quorum fails: `("oracle", "nofed")` — failure details.
 
-**Demo scenario:**
-Run the end-to-end multi-feed demo scenario via:
+**Demo scenarios:**
+Run the end-to-end multi-feed demos via:
 ```bash
-./scripts/demo_scenarios/scenario_multi_feed.sh
+./scripts/demo_scenarios/scenario_multi_feed.sh          # happy path (quorum + settlement)
+./scripts/demo_scenarios/scenario_multi_feed_reject.sh   # rejection paths: #72 TooFewObservations, #74 DuplicateOracleSource
 ```
 
 **Example multi-feed payload (3 feeds):**

@@ -1,27 +1,31 @@
 # Demo Scenario Pack — Xelma Protocol
 
-A scripted, reproducible demo of the three core prediction-market outcomes,
+A scripted, reproducible demo of the core prediction-market outcomes,
 designed for judges, reviewers, and operators who need fast proof of
 correctness.
 
 ## Scenarios
 
-| # | Scenario | Mode | Price Movement | Winner |
-|---|----------|------|----------------|--------|
+| # | Scenario | Mode | Price Movement | Winner / Outcome |
+|---|----------|------|----------------|------------------|
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Multi-Feed-Quorum** | Up/Down (mode 0) | Rises (3 feeds, median) | Multi-feed payload reaches quorum and settles UP win |
+| 5 | **Multi-Feed-Reject** | Up/Down (mode 0) | N/A (rejected payloads) | Shows `TooFewObservations` (#72) and `DuplicateOracleSource` (#74) rejections |
 
 ## Quick Start
 
 ```bash
-# One command — builds WASM, starts local network, runs all 3 scenarios
+# One command — builds WASM, starts local network, runs all scenarios
 ./scripts/demo_scenarios/run_all.sh
 
 # Run a single scenario
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_multi_feed.sh
+./scripts/demo_scenarios/scenario_multi_feed_reject.sh
 ```
 
 ## Prerequisites
@@ -85,6 +89,26 @@ even split). First winner (by address sort order) gets dust if any.
 - Both users have `pending_winnings > 0`
 - Combined payout == total pot (800 vXLM) — fee disabled by default
 - Pool stats report `precision_participant_count >= 2`
+
+### Multi-Feed-Quorum (`scenario_multi_feed.sh`)
+
+**Setup**: 3-source multi-feed payload (sources 0,1,2) with prices around 1.65.
+Quorum config: `min_observations=3`, `quorum_threshold=3`, `outlier_threshold_bps=500`.
+
+**Assertions**:
+- `resolve_round_multi` emits `(oracle, multisum)` and `(round, resolved)`
+- UP-side winner receives pending winnings and can claim
+
+### Multi-Feed-Reject (`scenario_multi_feed_reject.sh`)
+
+**Setup**: Same round/bootstrap as multi-feed happy path, but submits invalid payloads first.
+
+**Expected failure branches (asserted by ContractError code in CLI output):**
+- `TooFewObservations` (`#72`): only 2 observations submitted when `min_observations=3`
+- `DuplicateOracleSource` (`#74`): repeated source id in the payload
+
+**Control assertion**:
+- A subsequent valid multi-feed payload resolves successfully (`(oracle, multisum)`), proving rejection cases did not corrupt round state.
 
 ## Troubleshooting
 
