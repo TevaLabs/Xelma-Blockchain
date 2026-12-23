@@ -403,3 +403,57 @@ When changing protocol behavior:
 4. Update `docs/EVENT_SCHEMA.md` for event changes.
 5. Update `MIGRATION.md` for breaking ABI, storage, event, or error changes.
 6. Regenerate and validate TypeScript bindings for public ABI changes.
+
+## Participant Access Control Matrix (Policy: Retain Current Gating — Option A)
+
+> **Policy:** Retain current gating (**Option A**) as implemented in `contracts/src/access_control.rs`, `contracts/src/betting.rs`, and `contracts/src/settlement.rs` (Issue #993).
+
+### Gate Placement and Caller/Recipient Binding
+
+`_enforce_access_control(env, user)` enforces:
+1. If `DataKeyScoped::Denylisted(user)` is present, return `Err(ContractError::AccessDenied)` (code `79`) regardless of `AccessControlEnabled`.
+2. Else if `DataKeyCore::AccessControlEnabled` is `true` and `DataKeyScoped::Allowlisted(user)` is absent, return `Err(ContractError::AccessDenied)` (code `79`).
+3. Otherwise return `Ok(())` (default open).
+
+| Entrypoint | Calls `_enforce_access_control`? | Rejection behaviour | Caller vs recipient |
+|---|---|---|---|
+| `mint_initial(user)` | **Yes** (`betting.rs`) — runs before existing-balance short-circuit | `panic_with_error!(AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, credits `Balance(user)` |
+| `place_bet(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `place_precision_prediction(user, ...)` / `predict_price(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `commit_prediction(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, debits/records `user` |
+| `reveal_prediction(user, ...)` | **Yes** (`betting.rs`) | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, reveals `user`'s commit |
+| `cash_out_early(user)` | **Yes** (`betting.rs`) — runs before config/round/position checks | `Err(ContractError::AccessDenied)` (code `79`) | `user.require_auth()`, gate on `user`, credits `PendingWinnings(user)` |
+| `claim_winnings(user)` | **No** (`settlement.rs`) | N/A (gated only by schema, `user.require_auth()`, and `RuntimeMode != FullyPaused`) | `user.require_auth()`, credits `Balance(user)` or token payout to `user` |
+| `claim_many(users)` | **No** (`settlement.rs`) | N/A (gated only by schema, `RuntimeMode != FullyPaused`, batch cap/dedup, and per-user `require_auth()`) | Per-user `require_auth()`, credits each `user` |
+
+No entrypoint checks `_enforce_access_control` on one address while minting, betting, or claiming to a different recipient address.
+
+### Behavior Matrix by Access-Control State
+
+| Access-control state / caller status | `mint_initial` | Bet / Predict / Commit / Reveal | `claim_winnings` / `claim_many` | `cash_out_early` |
+|---|---|---|---|---|
+| **Uninitialized** (pre-`initialize`; defaults) | **Allowed** (`1000 vXLM`) | Passes gate; fails `NoActiveRound` (no round can exist yet) | **Allowed** (`0` when no pending) | Passes gate; fails `EarlyCashoutDisabled` |
+| **Allowlist disabled (`false`), neither list** (default open) | **Allowed** | **Allowed** | **Allowed** | **Allowed** (when enabled, Up/Down, Running phase, position exists) |
+| **Allowlist disabled (`false`), allowlisted** | **Allowed** | **Allowed** | **Allowed** | **Allowed** |
+| **Allowlist disabled (`false`), denylisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Allowlist enabled (`true`), allowlisted** | **Allowed** | **Allowed** | **Allowed** | **Allowed** |
+| **Allowlist enabled (`true`), not allowlisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Allowlist enabled (`true`), denylisted** | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **Both markers in storage** (disabled or enabled) | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
+| **`Admin` / `Oracle` caller** (no implicit exemption) | Same as regular caller above (rejected unless open or allowlisted and not denylisted) | Same as regular caller above | **Allowed** | Same as regular caller above |
+
+### Documented Policy and Rationale (Option A)
+
+- **Minting (`mint_initial`)**: Stays gated by `_enforce_access_control` exactly as implemented today in `contracts/src/betting.rs`. In allowlist mode, non-allowlisted addresses cannot mint; denylisted addresses are blocked in both modes.
+  - **Zero behavior change**: No `COMPATIBILITY_POLICY.md` note and no migration impact for existing deployments.
+  - **Balance containment**: Prevents unauthorized or denylisted accounts from holding virtual balances in private/allowlisted deployments.
+  - **Safer default**: Retaining the existing gate is the conservative baseline; opening the faucet is a deliberate behavior change that can be proposed separately.
+- **Open-mode denylist limitation**: In open (`AccessControlEnabled == false`) mode, a per-address denylist can be bypassed with fresh keys because anyone can mint to a new address. That limitation is inherent to a per-address denylist without allowlisting and is documented here rather than changed.
+- **Claims vs. mid-round exits**: `claim_winnings` and `claim_many` remain ungated so users excluded after placing a bet can still withdraw settled winnings and cancellation/void refunds; `cash_out_early` and `reveal_prediction` remain gated as implemented today.
+
+### Alternatives Considered
+
+- **Option B (open hackathon faucet)**: Remove `_enforce_access_control` from `mint_initial` while keeping betting/cash-out gated so any user can pre-mint before allowlisting.
+- **Option C (denylist-only mint gate)**: Enforce only `Denylisted(user)` on `mint_initial` while ignoring allowlist mode.
+
+Both Option B and Option C would change observable contract behavior (`mint_initial` admission), require a `COMPATIBILITY_POLICY.md` classification note, and should be proposed in a separate issue/PR if desired.

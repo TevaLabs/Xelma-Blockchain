@@ -11,17 +11,21 @@ correctness.
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Multi-Feed-Quorum** | Up/Down (mode 0) | Multi-feed median UP | UP bettors win via multi-feed oracle quorum |
+| 5 | **Cancel-Refund** | Up/Down (mode 0) | Cancelled by admin | All participants refunded full stake with zero fee |
 
 ## Quick Start
 
 ```bash
-# One command — builds WASM, starts local network, runs all 3 scenarios
+# One command — builds WASM, starts local network, runs all scenarios
 ./scripts/demo_scenarios/run_all.sh
 
 # Run a single scenario
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_multi_feed.sh
+./scripts/demo_scenarios/scenario_cancel_refund.sh
 ```
 
 ## Prerequisites
@@ -85,6 +89,56 @@ even split). First winner (by address sort order) gets dust if any.
 - Both users have `pending_winnings > 0`
 - Combined payout == total pot (800 vXLM) — fee disabled by default
 - Pool stats report `precision_participant_count >= 2`
+
+### Cancel-Refund (`scenario_cancel_refund.sh`)
+
+**Demonstrates**: Admin cancellation (`cancel_round`) of an active Up/Down round
+with two-sided bets and deterministic, zero-fee full-stake refunds.
+
+**Prerequisites**: Stellar CLI (`stellar` ≥22.0 with `stellar container`),
+running Docker daemon, `jq`, and compiled contract WASM (or Rust 1.94.0+ to
+auto-build).
+
+**Command**:
+
+```bash
+./scripts/demo_scenarios/scenario_cancel_refund.sh
+```
+
+**Setup**: Alice bets 500_000_000 stroops **UP**, Bob bets 300_000_000 stroops
+**DOWN**. Admin invokes `cancel_round --reason 0` instead of oracle settlement.
+
+**Expected output**:
+
+```text
+◆ Cancel-Refund :: Preflight
+◆ Cancel-Refund :: Starting local Soroban network
+...
+◆ Cancel-Refund :: Post-cancel state assertions
+  ✓ no active round (expected)
+  ✓ get_round_pool_stats is null after cancel (active pools cleared)
+  ✓ is_round_cancelled(1) == true
+  ✓ get_round_status(1) == Cancelled
+  ✓ round archived with Cancelled status
+  ✓ protocol fee treasury unchanged (... == ..., zero fee on cancel)
+◆ Cancel-Refund :: Refund claim assertions
+  ✓ pending(G...)=500000000 == 500000000 (Alice pending refund == full stake)
+  ✓ pending(G...)=300000000 == 300000000 (Bob pending refund == full stake)
+...
+◆ Cancel-Refund :: Conservation check (sum refunded == sum staked)
+  ✓ conservation: total refunded (800000000) == total staked (800000000)
+  Cancel-Refund: <N> passed, 0 failed
+```
+
+**What the assertions prove**:
+- Every bettor's balance returns to their exact pre-bet balance (full-stake,
+  zero-fee refund).
+- Active round and active pool stats are cleared (`null`), `is_round_cancelled`
+  is `true`, `get_round_status` is `Cancelled`, and the round is archived with
+  `status == "Cancelled"`.
+- A second `claim_winnings` call is an idempotent no-op returning `0` with
+  balances unchanged.
+- Total value conservation holds (`sum refunded == sum staked`).
 
 ## Troubleshooting
 
