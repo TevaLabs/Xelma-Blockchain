@@ -31,19 +31,20 @@ for (const line of errorsCode.split("\n")) {
 }
 
 // --- TypeScript: parse the ContractError map ---
-const tsMapMatch = bindingsCode.match(/export\s+const\s+ContractError\s*=\s*\{([\s\S]*)\}/);
+// The map ends at the first line that is exactly "}" (same rule as parity.js).
+const tsMapMatch = bindingsCode.match(/export\s+const\s+ContractError\s*=\s*\{([\s\S]*?)\n\}/);
 if (!tsMapMatch) {
   throw new Error("Could not find ContractError map in bindings/src/index.ts");
 }
 
 const tsCodes = new Map();
-const tsEntryRegex = /^\s*(\d+)\s*:\s*\{message:"[^"]+"\}/gm;
+const tsEntryRegex = /^\s*(\d+)\s*:\s*\{\s*message\s*:\s*["'](\w+)["']\s*\}/gm;
 let entry;
 while ((entry = tsEntryRegex.exec(tsMapMatch[1])) !== null) {
   tsCodes.set(parseInt(entry[1], 10), entry[2]);
 }
 
-const rustCodes = new Map(rustVariants.map(v => [v,code, v.name]));
+const rustCodes = new Map(rustVariants.map(v => [v.code, v.name]));
 
 // --- Docs: parse the markdown registry table ---
 const docsCodes = new Map();

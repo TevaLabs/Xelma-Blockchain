@@ -64,14 +64,68 @@ Read-only functions (`get_*`, `is_*`, `balance`) are excluded.
 | 28 | `set_max_user_exposure` | admin | (delegates to `schedule_max_user_exposure`) | (same as above) | None | PASS | Thin alias |
 | 29 | `set_max_pending_winnings` | admin | (delegates to `schedule_max_pending_winnings`) | (same as above) | None | PASS | Thin alias |
 | 30 | `apply_scheduled_changes` | any | Schema OK, not paused, pending change exists, activation_ledger reached | Apply config payload (write actual config key), remove PendingConfigChange | Emit `(config, applied)` | PASS | |
-| 31 | `cancel_config_change` | admin | Schema OK, not paused, pending change exists, activation ledger not yet reached | Remove PendingConfigChange | Emit `(config, cancelled)` | PASS (fixed) | **CEI fix applied**: storage removal now occurs before event emission. See SR-2026-06-002. |
+| 31 | `cancel_config_change` | admin | Schema OK, not paused, pending change exists, activation ledger not yet reached | Remove PendingConfigChange | Emit `(config, cancel)` | PASS (fixed) | **CEI fix applied**: storage removal now occurs before event emission. See SR-2026-06-002. |
 | 32 | `mint_initial` | none | Checks if user already minted (balance > 0) | Write balance | None | PASS | |
-| 33 | `claim_many` | each user | Schema OK, not paused, batch ≤ `MAX_CLAIM_BATCH_SIZE`, no duplicate address, per-address `require_auth()`, `balance + pending` no overflow | Per paid address: remove `PendingWinnings`, remove `PendingWinningsUpdatedAt`, write new balance | Emit `(claim, winnings)` per paid address | PASS (verified) | Batch atomicity rests on host frame rollback and is pinned by regression tests — see SR-2026-06-004 |
+| 33 | `claim_many` | each user | Schema OK, not paused, batch ≤ `MAX_CLAIM_BATCH_SIZE`, no duplicate address, per-address `require_auth()`, `balance + pending` no overflow (virtual mode) | Per paid address: remove `PendingWinnings`, remove `PendingWinningsUpdatedAt`, write new balance (virtual mode only) | Emit `(claim, winnings)` per paid address; RealToken mode: `payout(user, pending)` token transfer | PASS (verified) | Batch atomicity rests on host frame rollback (storage, events, sub-invocation token transfers) and is pinned by regression tests — see SR-2026-06-004 |
 
 **Total mutating entrypoints audited: 33 (including aliases)**
 **CEI violations found: 2**
 **CEI violations fixed: 2**
 **Remaining open items: 0**
+
+---
+
+## Real-Token Collateral Interaction Points (Issue #947)
+
+When the admin sets a SEP-41 token with `set_collateral_token` (one-shot, only
+before the first round), value enters and leaves the contract through token
+`transfer` calls made by `StandardCollateralAdapter`. These are the only
+**external cross-contract interactions** in the contract. Each one is placed
+**after every check and storage effect** of its entrypoint and before the
+final event. A rejected transfer (panic, trap or error inside the token
+contract) is caught with `try_invoke_contract` and returned as
+`CollateralTransferFailed` (103). Because the entrypoint then returns `Err`,
+Soroban discards every storage write and event of the invocation, so a failed
+transfer leaves no partial state.
+
+In virtual mode (no token set, the default) none of these calls happen and
+every path below behaves as before.
+
+| Entrypoint | Effects committed first | Interaction (RealToken only) | Direction |
+|---|---|---|---|
+| `place_bet` | Position, RoundParticipants, pools, exposure (the internal balance is not debited) | `lock(user, amount)` | user → contract |
+| `place_precision_prediction` / `predict_price` | PrecisionPosition, participants, pot | `lock(user, amount)` | user → contract |
+| `commit_prediction` | PrecisionCommitment, pot | `lock(user, amount)` | user → contract |
+| `claim_winnings` | PendingWinnings removed, stats/outcome updated (no internal credit) | `payout(user, pending)` | contract → user |
+| `claim_many` | Same as `claim_winnings`, per round | `payout(user, pending)` per claimed round | contract → user |
+| `withdraw_protocol_fee` | ProtocolFeeTreasury debited | `collect_fee(recipient, amount)` | contract → recipient |
+| `execute_gov_proposal` (`WithdrawProtocolFee`) | ProtocolFeeTreasury debited | `collect_fee(recipient, amount)` | contract → recipient |
+| `top_up_insurance_fund` | Insurance fund credited (no internal debit) | `lock(admin, amount)` | admin → contract |
+| `withdraw_insurance_fund` / `execute_gov_proposal` (`WithdrawInsuranceFund`) | Insurance fund debited | `payout(recipient, amount)` | contract → recipient |
+| `reclaim_expired_pending_winnings` | PendingWinnings and its timestamp removed | `payout(admin, pending)` | contract → admin |
+
+Refunds from `cancel_round`, void and one-sided rounds, and early cash-outs all
+accrue to `PendingWinnings`. Their tokens therefore leave through
+`claim_winnings` / `claim_many` above; `cancel_round` itself makes no token
+call. `mint_initial` only credits the internal ledger, which is unused in
+RealToken mode.
+
+**Tests** (`contracts/src/tests/collateral_real_token.rs`):
+
+| Test | What it verifies |
+|---|---|
+| `virtual_mode_is_the_default` | No token set: internal balances behave as before |
+| `real_token_bets_escrow_tokens_and_claims_pay_them_out` | Stakes move into escrow; claim pays out; a second claim is a no-op |
+| `claim_many_pays_every_user_in_tokens` | Batch claim transfers per user |
+| `precision_and_commit_paths_also_lock_tokens` | Precision and commit-reveal stakes are escrowed |
+| `rejected_lock_reverts_the_bet_without_any_state_change` | Transfer fails mid-`place_bet` → `CollateralTransferFailed`, pools, positions and balances unchanged |
+| `rejected_lock_on_a_failing_token_reverts_too` | Same with a token that rejects every transfer |
+| `rejected_payout_keeps_pending_winnings_claimable` | Payout fails → PendingWinnings intact, claim succeeds after recovery |
+| `protocol_fee_withdrawal_transfers_tokens_and_reverts_on_failure` | Treasury debit reverted when `collect_fee` fails |
+| `insurance_top_up_and_withdrawal_move_tokens` | Insurance fund inflow and outflow in tokens |
+| `rejected_insurance_transfers_revert_the_fund_update` | Fund credit or debit reverted when the transfer fails |
+| `expired_pending_winnings_are_reclaimed_in_tokens` | Reclaim pays the admin in tokens |
+| `collateral_token_is_one_shot_and_only_before_the_first_round` | `CollateralModeLocked` after the first set or after any round |
 
 ---
 
@@ -155,7 +209,7 @@ cross-contract interaction paths.
 ```rust
 let cancelled_at = env.ledger().sequence();
 // INTERACTION: event emitted while key still exists in storage
-env.events().publish((symbol_short!("config"), symbol_short!("cancelled")), (kind, cancelled_at));
+env.events().publish((symbol_short!("config"), symbol_short!("cancel")), (kind, cancelled_at));
 // EFFECT: key removed (too late)
 env.storage().persistent().remove(&key);
 ```
@@ -166,7 +220,7 @@ let cancelled_at = env.ledger().sequence();
 // EFFECT: remove key first — committed state change
 env.storage().persistent().remove(&key);
 // INTERACTION: event emitted only after state is fully settled
-env.events().publish((symbol_short!("config"), symbol_short!("cancelled")), (kind, cancelled_at));
+env.events().publish((symbol_short!("config"), symbol_short!("cancel")), (kind, cancelled_at));
 ```
 
 **Risk level:** Low. The event emission cannot reenter the contract in Soroban's model, but the prior ordering meant the emitted event did not accurately represent a completed state transition (the key was still present in storage at the moment the event fired). The fix ensures state is finalized before any observable side-effect.
@@ -184,15 +238,19 @@ therefore happens with earlier addresses already paid inside the same frame.
 **State changes per paid address (Effects).**
 1. `DataKeyScoped::PendingWinnings(user)` — removed.
 2. `PendingWinningsUpdatedAtKey(user)` — removed (expiry bookkeeping).
-3. `DataKeyScoped::Balance(user)` — written with `payout_add(balance, pending)`.
+3. `DataKeyScoped::Balance(user)` — virtual mode only: written with
+   `payout_add(balance, pending)`. In RealToken mode the balance ledger is
+   unused and the same amount leaves escrow as a token transfer instead.
 
 **External interactions.**
 - `user.require_auth()` once per address (authorisation check, not state).
 - One `(claim, winnings)` event per paid address, carrying
   `(user, amount_claimed, balance_before, balance_after)` — the Interaction is
   always published after that address's Effects.
-- No token transfer and no cross-contract call: balances are internal ledger
-  entries, so a partial batch cannot leave external state behind.
+- In RealToken mode (Issue #947) the per-address Interaction is a real
+  cross-contract `token.transfer` from escrow to the user, made through
+  `CollateralAdapter::payout`. It is the only external call in the batch, and
+  in virtual mode (the default) it does not happen at all.
 
 **Failure behaviour.** Every failure path returns `Err` to the caller:
 
@@ -201,23 +259,31 @@ therefore happens with earlier addresses already paid inside the same frame.
 | batch above `MAX_CLAIM_BATCH_SIZE` | `ClaimBatchTooLarge` | before the loop, no state touched |
 | duplicate address in `users` | `DuplicateClaimAddress` | before the loop, no state touched |
 | an address did not authorise the batch | host auth error | inside the loop, possibly after earlier addresses were paid |
-| `balance + pending` exceeds `i128::MAX` | `PayoutOverflow` | inside the loop, possibly after earlier addresses were paid |
+| `balance + pending` exceeds `i128::MAX` (virtual mode) | `PayoutOverflow` | inside the loop, possibly after earlier addresses were paid |
+| escrow token transfer rejected (RealToken mode) | `CollateralTransferFailed` | inside the loop, possibly after earlier addresses were paid |
 
 **Rollback guarantee (verified, not assumed).**
 - *Storage.* `Host::push_context` snapshots the frame's storage map, and
   `Host::pop_context` restores it when the frame exits with an error
-  (`soroban-env-host`, `src/host/frame.rs`). All three writes above belong to
-  that frame, so a mid-batch failure discards the claims applied to earlier
-  addresses.
+  (`soroban-env-host`, `src/host/frame.rs`). The `PendingWinnings` removal, its
+  `PendingWinningsUpdatedAt` companion and the virtual-mode balance write all
+  belong to that frame, so a mid-batch failure discards the claims applied to
+  earlier addresses.
 - *Events.* `Events::rollback` does not drop events recorded in a failed frame;
   it tags them `EventError::FromFailedCall`, which surfaces as
   `HostEvent::failed_call = true`. Only unflagged events are part of the
   committed event stream, so indexers never see a claim for an address whose
   batch was reverted. The SDK's `Events::all()` helper hides this flag, which is
   why the regression tests read the host events directly.
-- *Result.* `PendingWinnings` and balances cannot desynchronise: a reverting
-  batch changes neither, and a successful batch clears the claim slot and
-  credits the balance for every paid address.
+- *Cross-contract state.* A token `transfer` invoked by the adapter is a
+  sub-invocation of the same transaction; its writes land in the parent's
+  storage map and are discarded with it. A user paid in tokens before a later
+  address failed therefore keeps neither tokens nor a cleared claim slot — the
+  escrow balance and `PendingWinnings` both return to their pre-call values,
+  which the RealToken regression test asserts directly.
+- *Result.* `PendingWinnings`, internal balances and escrowed tokens cannot
+  desynchronise: a reverting batch changes none of them, and a successful batch
+  clears the claim slot and pays exactly once for every claimed address.
 
 **Regression tests.** See the `claim_many` tables under "Tests" below.
 
@@ -232,7 +298,7 @@ therefore happens with earlier addresses already paid inside the same frame.
 | `test_claim_winnings_cei_pending_cleared_after_claim` | `claim_winnings` | After a successful claim, the `PendingWinnings` slot is absent, balance reflects the credited amount, AND the structured event contains `(user, amount, balance_before, balance_after)` |
 | `test_claim_many_cei_pending_cleared_before_balance_and_event` | `claim_many` | Per paid address: the `(claim, winnings)` event reports the post-Effect balances `(user, 100, 5, 105)`, the claim slot is cleared, the balance is credited, and a second batch is a no-op |
 | `test_claim_many_mid_batch_failure_is_atomic` | `claim_many` | Second address overflows on `balance + pending` → `PayoutOverflow`; the first address keeps its `PendingWinnings` and balance |
-| `test_cancel_config_change_cei_key_removed_before_event` | `cancel_config_change` | After cancellation, the `PendingConfigChange` key is absent, and a second cancellation attempt fails with `CommitmentNotFound` |
+| `test_cancel_config_change_cei_key_removed_before_event` | `cancel_config_change` | After cancellation, the `PendingConfigChange` key is absent, the structured `(config, cancel)` event `(kind, cancelled_at)` is emitted, and a second cancellation attempt fails with `CommitmentNotFound` |
 | `test_cancel_config_change_rejected_after_activation` | `cancel_config_change` | Cancellation is rejected once the activation ledger is reached |
 | `test_claim_winnings_respects_runtime_mode` | `claim_winnings` | Claim succeeds in Normal and ClaimsOnly modes; rejected with `ContractPaused` in FullyPaused mode |
 
@@ -270,6 +336,7 @@ therefore happens with earlier addresses already paid inside the same frame.
 | `test_claim_many_mid_batch_overflow_rolls_back_earlier_claims` | First address paid, second overflows → `PayoutOverflow`; first address's pending winnings and balance are restored, and no claim event is committed (`failed_call` flag checked) |
 | `test_claim_many_mid_batch_auth_failure_rolls_back_earlier_claims` | First address paid, second address never authorised → batch fails; first address's pending winnings and balance are restored, and no claim event is committed |
 | `test_claim_many_duplicate_second_address_rejected_before_effects` | Duplicate of the second address is rejected up front; no balance, pending winnings, or event changes |
+| `test_claim_many_real_token_mid_batch_failure_reverts_token_payouts` | RealToken mode, escrow token rejects the second payout → `CollateralTransferFailed`; the first address's token transfer and claim slot are reverted, escrow is untouched, and a retry pays both users exactly once |
 | `test_claim_many_successful_batch_commits_one_event_per_user` | Positive control for the event assertions: a succeeding batch commits exactly one claim event per paid address |
 
 ---

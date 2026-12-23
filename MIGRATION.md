@@ -165,6 +165,36 @@ and skips already-persisted `UserRoundOutcome` keys.
 
 ---
 
+## Oracle committee registry and real-token collateral (#946, #947)
+
+**Compatibility class:** MINOR (additive), per [`COMPATIBILITY_POLICY.md`](./COMPATIBILITY_POLICY.md).
+**Schema version:** unchanged; no migration entrypoint has to be called.
+
+### New storage keys
+
+| Key | Type | Absent means | Written by |
+| --- | --- | --- | --- |
+| `DataKeyCore::Ext(DataKeyExt::CommitteeMembers)` | `Vec<CommitteeMember>` | no committee: `resolve_round_committee` returns `OracleNotSet` | `set_committee_member`, `remove_committee_member`, `slash_committee_member` |
+| `DataKeyCore::Ext(DataKeyExt::CommitteeQuorumBps)` | `u32` | default quorum `6600` | `set_committee_quorum_bps` |
+| `DataKeyCore::Ext(DataKeyExt::CollateralToken)` | `Address` | virtual-balance mode (default) | `set_collateral_token` |
+
+All three live in the `DataKeyExt` overflow enum, so the `DataKeyCore` XDR
+union does not grow. Existing deployments read every key as absent, which
+reproduces their current behaviour.
+
+### Operator notes
+
+- **Committee:** register feeders before using `resolve_round_committee`. The
+  legacy `resolve_round` and `resolve_round_multi` paths are unchanged.
+- **Real-token collateral is one-shot and fresh-deploy only.**
+  `set_collateral_token` returns `CollateralModeLocked` once a token is set or
+  once any round exists (`LastRoundId` / `ActiveRound`). An existing
+  deployment with virtual balances cannot switch; deploy a new instance.
+- **Bindings:** regenerated from the WASM (#944). Consumers get the new methods
+  by upgrading `@xelma/bindings`; existing method signatures are unchanged.
+
+---
+
 ## Package Rename: `@tevalabs/xelma-bindings` → `@xelma/bindings`
 
 **Introduced in:** `fix/bindings-package-metadata`

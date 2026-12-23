@@ -475,6 +475,44 @@ MultiFeedPayload {
 }
 ```
 
+### 5.3 Committee Path (`resolve_round_committee`) — Issue #946
+
+The committee path settles a round at the **stake-weighted median** of reports
+signed by registered feeders. Algorithm, worked examples and error order:
+[`docs/ORACLE_COMMITTEE.md`](./ORACLE_COMMITTEE.md).
+
+**Admin setup (once, then as the committee changes):**
+
+```bash
+# Register / update feeders (stake is a weight, must be > 0; max 32 members)
+stellar contract invoke --id $CONTRACT --source admin -- set_committee_member \
+  --feeder $FEEDER_A --stake 50 --active true
+stellar contract invoke --id $CONTRACT --source admin -- set_committee_member \
+  --feeder $FEEDER_B --stake 30 --active true
+# Optional: change the quorum (default 6600 = 66% of active stake)
+stellar contract invoke --id $CONTRACT --source admin -- set_committee_quorum_bps --bps 6600
+# Inspect
+stellar contract invoke --id $CONTRACT -- get_committee_members
+```
+
+**Per round (oracle service):**
+
+1. Collect one `FeederReport { feeder, price, timestamp }` per feeder, with
+   `round.start_ledger ≤ timestamp ≤ now`. Each feeder must sign the auth entry
+   for the call (`feeder.require_auth()`), and so must the oracle.
+2. Build a `CommitteePayload` with the same envelope fields as
+   `MultiFeedPayload`: `round_id = activeRound.start_ledger`, a fresh `nonce`,
+   `network_id`, `contract_addr` and `timestamp`.
+3. Simulate first. If simulation shows `("oracle", "nocmte")` /
+   `InsufficientOracleQuorum`, gather more reports before submitting.
+4. Submit `resolve_round_committee`. On success, look for `("oracle", "committee")`
+   followed by the usual `("round", "resolved")` events.
+
+**Misbehaving feeder:** `slash_committee_member(feeder, amount)` lowers its
+weight immediately (a feeder at 0 stake is deactivated);
+`set_committee_member(feeder, stake, false)` benches it without slashing;
+`remove_committee_member(feeder)` deletes it.
+
 ---
 
 ## 6. Troubleshooting Matrix
@@ -701,6 +739,28 @@ Fix:      Ensure each feed has a unique source ID (0, 1, 2, …).
 Prevention:
   - Maintain a mapping of feed name → source ID in your oracle service.
   - Validate sources are unique before building the payload.
+```
+
+### Playbook H: Committee quorum failure
+
+```
+Symptom:  resolve_round_committee returns InsufficientOracleQuorum (75)
+Diagnosis:
+  1. Simulate and read ("oracle", "nocmte"): participating vs total_active
+     and quorum_bps.
+  2. Compare the feeders in the payload with get_committee_members: reports
+     from inactive or unknown feeders and duplicates do not count.
+Decision:
+  - Missing feeders? Collect their reports and resubmit (state is unchanged).
+  - Feeder permanently offline? Admin benches it with
+    set_committee_member(feeder, stake, false) so it leaves total_active.
+  - Cannot reach quorum before the round must close? Admin calls
+    cancel_round; every participant is refunded.
+Other committee errors:
+  - OracleNotSet          → no active committee member is registered.
+  - DuplicateOracleSource → the same feeder appears twice in reports.
+  - InvalidPrice          → a report price is <= 0.
+  - TooFewObservations    → empty reports, or more than MAX_ORACLE_OBSERVATIONS.
 ```
 
 ---

@@ -5,7 +5,7 @@
 **Reviewer context:** Focused maintainer security refresh of the current Soroban contract, Rust tests, and generated TypeScript bindings. This is not an external audit.  
 **Contract:** Soroban XLM prediction market, dual-mode Up/Down and Precision  
 **Current confidence:** High for testnet / integration use; external audit recommended before mainnet.  
-**Overall status:** One open client-surface finding and 3 accepted design risks remain; an external audit is required before mainnet.
+**Overall status:** No open findings; 3 accepted design risks remain; an external audit is required before mainnet.
 
 ## Scope
 
@@ -149,15 +149,15 @@ Soroban-specific risk considerations:
 | SR-2026-04-012 | Medium | Mitigated | Storage write amplification from full participant maps. | Indexed storage writes: `contracts/src/contract.rs:315-344`, `contracts/src/contract.rs:427-457`; cleanup: `contracts/src/contract.rs:684-702`; design doc `STORAGE_DESIGN.md`; related commit `9855391`. | Reduces per-bet cost and avoids repeated full-map serialization. | Monitor resource usage for high-participant rounds as tracked in SR-2026-04-005. |
 | SR-2026-06-001 | Low | Mitigated | `claim_winnings`: balance was credited before `PendingWinnings` slot was removed (Interaction-before-Effect ordering). | `contracts/src/contract.rs` `claim_winnings` function; regression test `test_claim_winnings_cei_pending_cleared_after_claim` in `contracts/src/tests/cei_ordering.rs`. | Under the prior ordering, the pending winnings slot remained readable during the balance update. While Soroban's single-tenant model prevents reentrancy today, the slot removal now precedes the balance increase, eliminating any double-claim risk on future cross-contract interaction paths. | Fixed: removal of `PendingWinnings` key moved before `_set_balance` call. Full CEI audit documented in [`docs/CEI_AUDIT.md`](./docs/CEI_AUDIT.md). |
 | SR-2026-06-002 | Low | Mitigated | `cancel_config_change`: event was emitted before `PendingConfigChange` key was removed from storage (Interaction before Effect). | `contracts/src/contract.rs` `cancel_config_change` function; regression test `test_cancel_config_change_cei_key_removed_before_event` in `contracts/src/tests/cei_ordering.rs`. | The emitted cancellation event did not represent a fully committed state transition — the key was still present in storage at event emission time. | Fixed: `env.storage().persistent().remove(&key)` moved before `env.events().publish(...)`. Full CEI audit documented in [`docs/CEI_AUDIT.md`](./docs/CEI_AUDIT.md). |
-| SR-2026-09-001 | Medium | Open | The generated TypeScript `fromJSON` surface is missing 71 public contract methods. | `npm --prefix bindings run test:parity` reports the exact missing method list by comparing `contracts/src/contract.rs` with `bindings/src/index.ts`. | Integrators cannot construct or decode calls for newer contract methods through the published bindings. | Regenerate the bindings from the current WASM after upstream compilation is restored, then rerun method and WASM parity checks. |
+| SR-2026-09-001 | Medium | Mitigated | The generated TypeScript `fromJSON` surface was missing 71 public contract methods, and the embedded `ContractSpec` XDR only described an early subset of the contract (~80 entries). | `npm --prefix bindings run test:parity` compares `contracts/src/contract.rs` with `bindings/src/index.ts`; `bindings/tests/wasm-parity.test.js` compares the same list with the exports of the built WASM. | Integrators could not construct or decode calls for newer contract methods through the published bindings. | Fixed (#944): `bindings/src/index.ts` types, `Client` interface, `ContractSpec` (257 spec entries) and `fromJSON` map regenerated from the release WASM with `stellar contract bindings typescript`; the hand-maintained `ContractError` map and decoding helpers are preserved in a marked section. Evidence: `test:parity` reports zero `missingInBindings`/`missingInContract` and error parity passes; `WASM_PATH=target/wasm32v1-none/release/xelma_contract.wasm npm --prefix bindings run test:wasm` passes; `npm --prefix bindings run lint` and `build` pass. |
 
 ## Severity Summary
 
 | Status | Critical | High | Medium | Low | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Open | 0 | 0 | 1 | 0 | 1 |
+| Open | 0 | 0 | 0 | 0 | 0 |
 | Accepted risk | 0 | 0 | 1 | 2 | 3 |
-| Mitigated | 0 | 3 | 5 | 3 | 11 |
+| Mitigated | 0 | 3 | 6 | 3 | 12 |
 | **Total** | **0** | **3** | **7** | **5** | **15** |
 
 ## Current Security Posture
@@ -175,7 +175,7 @@ Strengths:
 Primary residual risks:
 
 - Error-code drift is now enforced across Rust, TypeScript, and documentation in CI.
-- The TypeScript method surface still trails the public Rust contract and must be regenerated after the upstream build is repaired.
+- The TypeScript method surface is regenerated from the release WASM and gated by method and WASM parity in CI (SR-2026-09-001); keep regenerating it whenever a public entrypoint changes.
 - Single-oracle trust remains the largest accepted protocol-level risk.
 - Large participant rounds may hit Soroban resource ceilings during resolution if operational caps are tuned too high.
 - Current review is maintainer-focused and should not replace an external audit for mainnet.
@@ -186,11 +186,14 @@ Commands run during this review:
 
 ```text
 npm --prefix bindings run test:parity
+ABI parity check passed: All contract methods are synced with TS bindings.
 Error enum parity check passed: Rust, TypeScript, and docs are synced.
+
+WASM_PATH=target/wasm32v1-none/release/xelma_contract.wasm npm --prefix bindings run test:wasm
+Tests  3 passed (3)
 ```
 
-The error-enum portion passes, while the same command currently reports the
-open method drift in SR-2026-09-001 and exits non-zero. The source tree
+Both the method and error portions pass, closing SR-2026-09-001. The source tree
 currently declares 767 contract tests and 8 replay-engine tests.
 Execution is temporarily blocked on upstream `main` by unrelated pre-existing
 compile errors (including duplicate adversarial module paths and malformed
@@ -203,7 +206,7 @@ not a claim that the broken baseline completed a test run.
 | --- | --- | --- | --- |
 | **Closed** | Enforce Rust/TypeScript/docs error parity in CI. | Bindings maintainers | `bindings/src/parity.js`, `docs/CONTRACT_ERRORS.md`, and the bindings CI job |
 | **Closed** | Normalize indexed Precision payout overflow errors to `PayoutOverflow`. | Contract maintainers | `contracts/src/tests/precision_payout_overflow.rs` |
-| P1 | Regenerate the TypeScript method surface after restoring contract compilation. | Bindings maintainers | Passing method parity and WASM parity jobs |
+| **Closed** | Regenerate the TypeScript method surface after restoring contract compilation (SR-2026-09-001, #944). | Bindings maintainers | `test:parity` and `test:wasm` pass against the regenerated `bindings/src/index.ts` |
 | P2 | ~~Document oracle payload `round_id` semantics for integrators.~~ Done — `PROTOCOL_SPEC.md` I10 and `docs/ORACLE_OPERATOR_RUNBOOK.md` show `payload.round_id = activeRound.start_ledger` and explain the two-identifier split. | Oracle integration owner (TBD) | Complete |
 | P2 | Define oracle operations and incident response before mainnet. | Protocol/security owner (TBD) | Oracle runbook, monitoring checks, pause criteria |
 | P3 | Maintain operational monitoring for large participant rounds and benchmark cap increases. | Contract/product owner (TBD) | Participant-count policy, resource benchmark, and cap-change runbook |

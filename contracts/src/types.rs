@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Type definitions for the XLM Price Prediction Market.
 
+use crate::fee_incidence::FeeIncidence;
 use soroban_sdk::{contracttype, Address, BytesN, Symbol, Val, Vec};
 
 /// Round mode for prediction type
@@ -162,6 +163,12 @@ pub enum DataKeyExt {
     Amendment(u64),
     /// Monotonic counter for amendment IDs (Issue #363).
     NextAmendmentId,
+    /// Stake-weighted oracle committee registry: Vec<CommitteeMember> (Issue #946).
+    CommitteeMembers,
+    /// Committee quorum in basis points of active stake (Issue #946).
+    CommitteeQuorumBps,
+    /// Collateral token (SAC) address; set = RealToken collateral mode (Issue #947).
+    CollateralToken,
 }
 
 /// Parameterised and round-scoped storage keys.
@@ -185,6 +192,8 @@ pub enum DataKeyScoped {
     PrecisionCommitment(u64, Address),
     /// Ordered participant list for a round: round_id → Vec<Address>
     RoundParticipants(u64),
+    /// Deferred oracle outcome awaiting the end of its dispute window.
+    PendingOutcome(u64),
     /// Marker for a cancelled round: round_id → true
     CancelledRound(u64),
     /// Per-round consumed oracle nonce: (round_id, nonce) → true.
@@ -225,12 +234,34 @@ pub enum DataKeyScoped {
 }
 
 /// Fee incidence model (Issue #268).
+///
+/// ABI-facing mirror of [`FeeIncidence`], which is the SDK-free type the
+/// shared settlement engine uses. Discriminants are identical, so the
+/// conversion is lossless and the two must be kept in step.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u32)]
 pub enum FeeModel {
     FeeOnPot = 0,
     FeeOnWinnings = 1,
+}
+
+impl From<FeeModel> for FeeIncidence {
+    fn from(model: FeeModel) -> Self {
+        match model {
+            FeeModel::FeeOnPot => FeeIncidence::FeeOnPot,
+            FeeModel::FeeOnWinnings => FeeIncidence::FeeOnWinnings,
+        }
+    }
+}
+
+impl From<FeeIncidence> for FeeModel {
+    fn from(model: FeeIncidence) -> Self {
+        match model {
+            FeeIncidence::FeeOnPot => FeeModel::FeeOnPot,
+            FeeIncidence::FeeOnWinnings => FeeModel::FeeOnWinnings,
+        }
+    }
 }
 
 /// Identifies which critical risk setting is pending timelocked activation.
@@ -474,6 +505,17 @@ pub struct Round {
     pub pool_up: i128,        // Total vXLM bet on UP
     pub pool_down: i128,      // Total vXLM bet on DOWN
     pub mode: RoundMode,      // Round mode: UpDown (0) or Precision (1)
+}
+
+/// Validated oracle result staged until its dispute window closes.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingOutcome {
+    pub round: Round,
+    pub final_price: u128,
+    pub confidence: Option<u32>,
+    pub resolved_at_ledger: u32,
+    pub deadline_ledger: u32,
 }
 
 /// Aggregated active-round pool composition for frontend transparency.
@@ -997,11 +1039,14 @@ pub enum AmendmentStatus {
     Pending = 0,
     /// Veto has been exercised, proposal is cancelled
     Vetoed = 1,
-    /// Timelock period has elapsed, ready for activation
+    /// Timelock period has elapsed, ready for activation. Only reported by
+    /// `get_amendment`; storage keeps `Pending` until activation.
     ActivationReady = 2,
-    /// Amendment has been activated and parameter changed
+    /// Amendment has been activated. Note: activation currently records the
+    /// status only; it does not yet apply `new_value` to the parameter.
     Activated = 3,
-    /// Amendment expired before activation
+    /// Amendment expired before activation. Reserved: no code path currently
+    /// produces it (amendments have no activation expiry).
     Expired = 4,
 }
 

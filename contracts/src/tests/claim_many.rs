@@ -4,9 +4,12 @@
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
 use crate::types::DataKey;
-use soroban_sdk::testutils::{Address as _, MockAuth, MockAuthInvoke};
 use soroban_sdk::xdr::ContractEventType;
-use soroban_sdk::{Address, Env, IntoVal, Vec};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short,
+    testutils::{Address as _, MockAuth, MockAuthInvoke},
+    Address, Env, IntoVal, Vec,
+};
 
 /// `claim_many`'s hard cap, mirrored here so the "over cap" test stays in
 /// sync with the contract without importing a private constant.
@@ -390,6 +393,113 @@ fn test_claim_many_successful_batch_commits_one_event_per_user() {
     assert_eq!(amounts.get(1).unwrap(), 250);
     assert_eq!(client.balance(&alice), 105);
     assert_eq!(client.balance(&bob), 250);
+    assert_eq!(get_pending(&env, &contract_id, &alice), 0);
+    assert_eq!(get_pending(&env, &contract_id, &bob), 0);
+}
+
+/// Token that tracks balances and rejects payouts to one configured address.
+/// Used to fail the batch on a later address while an earlier address has
+/// already been paid in tokens.
+#[contract]
+pub struct PayoutRejectingToken;
+
+#[contractimpl]
+impl PayoutRejectingToken {
+    pub fn configure(env: Env, blocked: Address) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("blocked"), &blocked);
+    }
+
+    pub fn mint(env: Env, to: Address, amount: i128) {
+        let key = (symbol_short!("bal"), to);
+        let current: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        env.storage().persistent().set(&key, &(current + amount));
+    }
+
+    pub fn balance(env: Env, id: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&(symbol_short!("bal"), id))
+            .unwrap_or(0)
+    }
+
+    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+        let blocked: Option<Address> = env.storage().instance().get(&symbol_short!("blocked"));
+        if blocked == Some(to.clone()) {
+            panic!("payout rejected");
+        }
+        let (from_key, to_key) = ((symbol_short!("bal"), from), (symbol_short!("bal"), to));
+        let from_balance: i128 = env.storage().persistent().get(&from_key).unwrap_or(0);
+        let to_balance: i128 = env.storage().persistent().get(&to_key).unwrap_or(0);
+        if from_balance < amount {
+            panic!("insufficient balance");
+        }
+        env.storage()
+            .persistent()
+            .set(&from_key, &(from_balance - amount));
+        env.storage()
+            .persistent()
+            .set(&to_key, &(to_balance + amount));
+    }
+}
+
+/// In RealToken mode the per-address Interaction is a real cross-contract
+/// token transfer. A failure on a later address must also revert the token
+/// transfers already paid to earlier addresses, so the escrow and the users'
+/// wallets stay consistent with the still-unclaimed `PendingWinnings`.
+#[test]
+fn test_claim_many_real_token_mid_batch_failure_reverts_token_payouts() {
+    let (env, contract_id, client) = setup();
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let token_id = env.register(PayoutRejectingToken, ());
+    let token = PayoutRejectingTokenClient::new(&env, &token_id);
+    token.configure(&bob);
+    client.set_collateral_token(&token_id);
+    token.mint(&contract_id, &1_000);
+
+    set_pending(&env, &contract_id, &alice, 100);
+    set_pending(&env, &contract_id, &bob, 250);
+
+    let mut users: Vec<Address> = Vec::new(&env);
+    users.push_back(alice.clone());
+    users.push_back(bob.clone());
+
+    let result = client.try_claim_many(&users);
+    assert_eq!(result, Err(Ok(ContractError::CollateralTransferFailed)));
+
+    let (committed, failed) = contract_event_counts(&env);
+    assert_eq!(committed, 0, "a failed batch commits no claim event");
+    assert_eq!(
+        failed, 1,
+        "alice's claim event was published before bob's payout failed"
+    );
+
+    assert_eq!(
+        token.balance(&alice),
+        0,
+        "alice's token payout must be reverted with the batch"
+    );
+    assert_eq!(
+        token.balance(&contract_id),
+        1_000,
+        "escrow must be untouched after the reverted batch"
+    );
+    assert_eq!(
+        get_pending(&env, &contract_id, &alice),
+        100,
+        "alice must still be able to claim after the batch fails"
+    );
+    assert_eq!(get_pending(&env, &contract_id, &bob), 250);
+
+    // Retry once the token accepts the payout: the batch now pays both users.
+    token.configure(&Address::generate(&env));
+    client.claim_many(&users);
+    assert_eq!(token.balance(&alice), 100);
+    assert_eq!(token.balance(&bob), 250);
+    assert_eq!(token.balance(&contract_id), 650);
     assert_eq!(get_pending(&env, &contract_id, &alice), 0);
     assert_eq!(get_pending(&env, &contract_id, &bob), 0);
 }
