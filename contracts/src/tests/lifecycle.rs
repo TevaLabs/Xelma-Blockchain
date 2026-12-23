@@ -1084,7 +1084,7 @@ fn test_create_next_from_template_requires_template() {
     client.update_oracle_heartbeat(&0u32);
 
     let result = client.try_create_next_from_template();
-    assert_eq!(result, Err(Ok(ContractError::CommitmentNotFound)));
+    assert_eq!(result, Err(Ok(ContractError::NoRoundTemplate)));
     assert_eq!(client.get_active_round(), None);
 }
 
@@ -1249,6 +1249,147 @@ fn test_create_next_from_template_after_clear_fails() {
     client.clear_round_template();
 
     let result = client.try_create_next_from_template();
-    assert_eq!(result, Err(Ok(ContractError::CommitmentNotFound)));
+    assert_eq!(result, Err(Ok(ContractError::NoRoundTemplate)));
     assert_eq!(client.get_active_round(), None);
+}
+
+// ── Issue #1004: create_next_from_template preserves mode and stake caps ──
+
+const TEMPLATE_PRICE: u128 = 2_5000000;
+const MIN_BET: i128 = 10_0000000;
+const MAX_STAKE: i128 = 200_0000000;
+
+/// Initializes the contract, applies min-bet and max-stake caps through the
+/// timelock, and stores a round template with the given mode.
+fn setup_template_with_caps(
+    mode: Option<u32>,
+) -> (Env, Address, VirtualTokenContractClient<'static>) {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+
+    super::config_helpers::apply_min_bet(&env, &client, Some(MIN_BET));
+    super::config_helpers::apply_max_stake(&env, &client, Some(MAX_STAKE));
+    client.set_round_template(&TEMPLATE_PRICE, &mode);
+
+    (env, contract_id, client)
+}
+
+/// Returns the `("template", "applied")` payload from the recorded events.
+/// Must be called right after the mutating call, before any other client call.
+fn template_applied_payload(env: &Env) -> Option<(u64, u128, u32)> {
+    env.events().all().iter().find_map(|(_c, topics, data)| {
+        let is_applied = topics.len() == 2
+            && topics.get(0).unwrap().try_into_val(env) == Ok(symbol_short!("template"))
+            && topics.get(1).unwrap().try_into_val(env) == Ok(symbol_short!("applied"));
+        if is_applied {
+            data.try_into_val(env).ok()
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn test_create_next_from_template_preserves_precision_mode_and_stake_caps() {
+    let (env, _contract_id, client) = setup_template_with_caps(Some(1));
+
+    let round_id = client.create_next_from_template();
+
+    // Optional event assert: template/applied carries the template's fields.
+    assert_eq!(
+        template_applied_payload(&env),
+        Some((round_id, TEMPLATE_PRICE, 1u32))
+    );
+
+    let round = client.get_active_round().expect("template round active");
+    assert_eq!(round.round_id, round_id);
+    assert_eq!(round.mode, RoundMode::Precision);
+    assert_eq!(round.price_start, TEMPLATE_PRICE);
+
+    // Caps survive the template call unchanged.
+    assert_eq!(client.get_min_bet(), Some(MIN_BET));
+    assert_eq!(client.get_max_stake(), Some(MAX_STAKE));
+
+    // ... and are enforced on the template-created Precision round.
+    let below = Address::generate(&env);
+    let above = Address::generate(&env);
+    let ok = Address::generate(&env);
+    client.mint_initial(&below);
+    client.mint_initial(&above);
+    client.mint_initial(&ok);
+
+    assert_eq!(
+        client.try_place_precision_prediction(&below, &(MIN_BET - 1), &2297u128),
+        Err(Ok(ContractError::BelowMinBet))
+    );
+    assert_eq!(
+        client.try_place_precision_prediction(&above, &(MAX_STAKE + 1), &2297u128),
+        Err(Ok(ContractError::StakeExceedsMax))
+    );
+    client.place_precision_prediction(&ok, &MAX_STAKE, &2297u128);
+    assert!(client.get_user_precision_prediction(&ok).is_some());
+
+    // Up/Down bets are still rejected: the mode really is Precision.
+    assert_eq!(
+        client.try_place_bet(&below, &MIN_BET, &BetSide::Up),
+        Err(Ok(ContractError::WrongModeForPrediction))
+    );
+}
+
+#[test]
+fn test_create_next_from_template_preserves_updown_mode_and_stake_caps() {
+    let (env, _contract_id, client) = setup_template_with_caps(Some(0));
+
+    let round_id = client.create_next_from_template();
+    assert_eq!(
+        template_applied_payload(&env),
+        Some((round_id, TEMPLATE_PRICE, 0u32))
+    );
+
+    let round = client.get_active_round().expect("template round active");
+    assert_eq!(round.mode, RoundMode::UpDown);
+    assert_eq!(round.price_start, TEMPLATE_PRICE);
+    assert_eq!(client.get_min_bet(), Some(MIN_BET));
+    assert_eq!(client.get_max_stake(), Some(MAX_STAKE));
+
+    let user = Address::generate(&env);
+    client.mint_initial(&user);
+    assert_eq!(
+        client.try_place_bet(&user, &(MIN_BET - 1), &BetSide::Up),
+        Err(Ok(ContractError::BelowMinBet))
+    );
+    assert_eq!(
+        client.try_place_bet(&user, &(MAX_STAKE + 1), &BetSide::Up),
+        Err(Ok(ContractError::StakeExceedsMax))
+    );
+    client.place_bet(&user, &MIN_BET, &BetSide::Down);
+}
+
+#[test]
+fn test_create_next_from_template_preserves_fields_across_consecutive_rounds() {
+    let (env, _contract_id, client) = setup_template_with_caps(Some(1));
+    let template = client.get_round_template().expect("template set");
+
+    let first = client.create_next_from_template();
+    client.cancel_round(&0u32);
+    // A new round needs a fresh start ledger (RoundStartLedgerReused otherwise).
+    env.ledger().with_mut(|li| li.sequence_number += 1);
+    let second = client.create_next_from_template();
+    assert_eq!(second, first + 1);
+
+    let round = client.get_active_round().expect("second template round");
+    assert_eq!(round.mode, RoundMode::Precision);
+    assert_eq!(round.price_start, TEMPLATE_PRICE);
+
+    // Neither the template nor the caps drift between rounds.
+    assert_eq!(client.get_round_template(), Some(template));
+    assert_eq!(client.get_min_bet(), Some(MIN_BET));
+    assert_eq!(client.get_max_stake(), Some(MAX_STAKE));
 }
