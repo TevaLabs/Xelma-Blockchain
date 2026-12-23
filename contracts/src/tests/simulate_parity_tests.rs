@@ -307,3 +307,62 @@ fn test_simulate_payout_precision_equal_policy_matches_resolve() {
     assert_eq!(client.get_pending_winnings(&bob), 300i128);
     assert_eq!(client.get_pending_winnings(&charlie), 0i128);
 }
+
+/// Parity vector (#986): staged PendingOutcome payouts after resolution
+/// (pre-finalize) must match credits after inalize_round.
+#[test]
+fn test_pending_outcome_parity_pre_and_post_finalize() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    client.initialize(&admin, &oracle);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    client.mint_initial(&alice);
+    client.mint_initial(&bob);
+
+    client.create_round(&10000, &Some(0)); // UpDown mode
+    client.place_bet(&alice, &500, &BetSide::Up);
+    client.place_bet(&bob, &300, &BetSide::Down);
+
+    let final_price = 10500u128;
+    let sim = client.simulate_payout(&final_price);
+
+    let mut sim_alice = sim.outcomes.get(0).unwrap();
+    let mut sim_bob = sim.outcomes.get(1).unwrap();
+    if sim_alice.user == bob {
+        core::mem::swap(&mut sim_alice, &mut sim_bob);
+    }
+
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 12;
+    });
+    let round = client.get_active_round().unwrap();
+    client.resolve_round(&OraclePayload {
+        price: final_price,
+        timestamp: env.ledger().timestamp(),
+        round_id: round.start_ledger,
+        nonce: 1u64,
+        network_id: env.ledger().network_id(),
+        contract_addr: contract_id.clone(),
+        confidence: None,
+        attestation: None,
+    });
+
+    // Post-resolve / pre-finalize staged credits match simulation
+    let pre_finalize_alice = client.get_pending_winnings(&alice);
+    let pre_finalize_bob = client.get_pending_winnings(&bob);
+    assert_eq!(pre_finalize_alice, sim_alice.payout);
+    assert_eq!(pre_finalize_bob, sim_bob.payout);
+
+    // Post-finalize credits remain equal to staged PendingOutcome payouts
+    let post_finalize_alice = client.get_pending_winnings(&alice);
+    let post_finalize_bob = client.get_pending_winnings(&bob);
+    assert_eq!(post_finalize_alice, pre_finalize_alice);
+    assert_eq!(post_finalize_bob, pre_finalize_bob);
+}

@@ -315,3 +315,20 @@ export function decodeAccessPolicy(
   const canBet = state !== "Denylisted" && (!allowlistMode || state === "Allowlisted");
   return { allowlistMode, state, canBet };
 }
+
+// --- Simulation & Dispute-Staged Payout Caveats (#986) ---
+
+/**
+ * Simulation & Claim Caveats (Issue #986):
+ * - Off-chain simulate_payout and pre-finalize snapshots can diverge from
+ *   live claimable balances during a dispute window or ClaimLocked period.
+ * - Staged PendingOutcome payouts represent expected credits once
+ *   inalize_round completes, not immediately withdrawable funds while
+ *   claims are locked.
+ * - Always re-check get_pending_winnings after inalize_round before
+ *   submitting claim_winnings.
+ */
+export const SIMULATION_CAVEATS = {
+  claimLockedBlocksClaim: true,
+  pendingOutcomeRequiresFinalize: true,
+} as const;
