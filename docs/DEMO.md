@@ -11,6 +11,7 @@ correctness.
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Dispute-Window-Void** | Up/Down (mode 0) | Staged (1.5 → 1.65), then voided | Permissionless `void_round` clears `PendingOutcome`, refunds exact stakes, and recreates next round on a later ledger |
 | 4 | **Keeper-Loop** | Up/Down (mode 0) | Rises (1.5 → 1.65) | After settlement, `create_next_from_template` opens the next round; overlap is rejected |
 
 ## Quick Start
@@ -23,6 +24,7 @@ correctness.
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_dispute_void.sh
 ./scripts/demo_scenarios/scenario_keeper_loop.sh
 ```
 
@@ -97,6 +99,18 @@ even split). First winner (by address sort order) gets dust if any.
 - Both users have `pending_winnings > 0`
 - Combined payout == total pot (800 vXLM) — fee disabled by default
 - Pool stats report `precision_participant_count >= 2`
+
+### Dispute-Window-Void (`scenario_dispute_void.sh`)
+
+**Setup**: Admin configures `set_dispute_ledgers(30)`. Alice bets 500 vXLM **UP**, Bob bets 300 vXLM **DOWN**. Oracle resolves into a staged `PendingOutcome` at 1.65.
+
+**Flow & Assertions**:
+- `resolve_round` emits `("round", "pending")` and keeps `pending_winnings == 0` for both users while the dispute window is open
+- Early `finalize_round` is rejected while the dispute window is open (claims/finalization remain locked until `deadline_ledger`)
+- Permissionless `void_round` (called by Alice) emits `("round", "voided")` and clears `PendingOutcome` (subsequent `finalize_round` and replay `void_round` calls fail)
+- Exact stakes are refunded (`500` vXLM to Alice, `300` vXLM to Bob) and `claim_winnings` restores both balances to `1000` vXLM
+- `get_archived_round` reports `status == "Voided"`
+- Creating the next round on a later ledger succeeds with a strictly higher `round_id` and unique `start_ledger` (`RoundStartLedger` uniqueness)
 
 ## Troubleshooting
 
