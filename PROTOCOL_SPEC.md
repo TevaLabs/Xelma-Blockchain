@@ -121,6 +121,33 @@ Evidence:
 - Code: `require_auth()` calls in admin, oracle, and user entrypoints.
 - Tests: `initialization.rs`, `lifecycle.rs`, `pause.rs`, `windows.rs`, `security.rs`.
 
+#### Access-control matrix
+
+Optional participant access control (Issue #274) gates user-facing entrypoints
+through the shared `_enforce_access_control` check. A denylisted address is
+**always** rejected with `AccessDenied` (code `79`), in both open mode and
+allowlist mode. When allowlist mode is enabled, a non-allowlisted address is
+also rejected. Read-only queries are never blocked. Claims follow the same
+policy as participation (Issue #998).
+
+| Entrypoint | Denylisted | Allowlist mode, not allowlisted | Open mode, not listed |
+|---|---|---|---|
+| `mint_initial` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `place_bet` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `place_precision_prediction` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `commit_prediction` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `reveal_prediction` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `cash_out_early` | Rejected (`AccessDenied`) | Rejected (`AccessDenied`) | Allowed |
+| `claim_winnings` | Rejected (`AccessDenied`); pending winnings unchanged | Rejected (`AccessDenied`) | Allowed |
+| `claim_many` | Rejected (`AccessDenied`); whole batch fails atomically, pending winnings unchanged | Rejected (`AccessDenied`) | Allowed |
+
+Evidence:
+- Code: `access_control::_enforce_access_control` calls in `betting.rs` and
+  `settlement.rs` (`claim_winnings`, `claim_many`).
+- Tests: `tests::access_control` (including `test_denylist_blocks_bet_in_open_mode`,
+  `test_denylist_blocks_cashout`, `test_denylist_blocks_claim_winnings`, and
+  `test_denylist_blocks_claim_many`).
+
 ### I3. Pause Safety
 
 When paused, high-risk mutating operations are rejected. Read-only queries remain
@@ -179,8 +206,10 @@ deterministically and no dust is intentionally lost.
 
 Evidence:
 - Code: `_resolve_updown_mode`, `_resolve_precision_mode`, refund helpers.
-- Tests: `resolution.rs`, `property_invariants.rs`,
-  `storage_benchmarks.rs::bench_large_round_resolves_correctly`,
+- Tests: `resolution.rs`, `property_invariants.rs`
+  (`side_pool_sum_equals_accepted_stakes` pins
+  `pool_up + pool_down == sum of accepted stakes` over random bet sequences,
+  including rejected bets), `storage_benchmarks.rs::bench_large_round_resolves_correctly`,
   `conservation.rs` rows 9–10 (all-unrevealed refund and mixed-reveal
   forfeit exact conservation).
 

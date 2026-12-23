@@ -150,6 +150,7 @@ Soroban-specific risk considerations:
 | SR-2026-06-001 | Low | Mitigated | `claim_winnings`: balance was credited before `PendingWinnings` slot was removed (Interaction-before-Effect ordering). | `contracts/src/contract.rs` `claim_winnings` function; regression test `test_claim_winnings_cei_pending_cleared_after_claim` in `contracts/src/tests/cei_ordering.rs`. | Under the prior ordering, the pending winnings slot remained readable during the balance update. While Soroban's single-tenant model prevents reentrancy today, the slot removal now precedes the balance increase, eliminating any double-claim risk on future cross-contract interaction paths. | Fixed: removal of `PendingWinnings` key moved before `_set_balance` call. Full CEI audit documented in [`docs/CEI_AUDIT.md`](./docs/CEI_AUDIT.md). |
 | SR-2026-06-002 | Low | Mitigated | `cancel_config_change`: event was emitted before `PendingConfigChange` key was removed from storage (Interaction before Effect). | `contracts/src/contract.rs` `cancel_config_change` function; regression test `test_cancel_config_change_cei_key_removed_before_event` in `contracts/src/tests/cei_ordering.rs`. | The emitted cancellation event did not represent a fully committed state transition — the key was still present in storage at event emission time. | Fixed: `env.storage().persistent().remove(&key)` moved before `env.events().publish(...)`. Full CEI audit documented in [`docs/CEI_AUDIT.md`](./docs/CEI_AUDIT.md). |
 | SR-2026-09-001 | Medium | Mitigated | The generated TypeScript `fromJSON` surface was missing 71 public contract methods, and the embedded `ContractSpec` XDR only described an early subset of the contract (~80 entries). | `npm --prefix bindings run test:parity` compares `contracts/src/contract.rs` with `bindings/src/index.ts`; `bindings/tests/wasm-parity.test.js` compares the same list with the exports of the built WASM. | Integrators could not construct or decode calls for newer contract methods through the published bindings. | Fixed (#944): `bindings/src/index.ts` types, `Client` interface, `ContractSpec` (257 spec entries) and `fromJSON` map regenerated from the release WASM with `stellar contract bindings typescript`; the hand-maintained `ContractError` map and decoding helpers are preserved in a marked section. Evidence: `test:parity` reports zero `missingInBindings`/`missingInContract` and error parity passes; `WASM_PATH=target/wasm32v1-none/release/xelma_contract.wasm npm --prefix bindings run test:wasm` passes; `npm --prefix bindings run lint` and `build` pass. |
+| SR-2026-12-001 | Medium | Mitigated | `set_gov_approver` accepted the admin address as the secondary governance approver. That configuration collapses dual control into one key: the admin could both propose and approve protected governance actions. No repository evidence of historical exploitation was found. | `set_gov_approver` in `contracts/src/governance.rs`; tests `test_set_gov_approver_rejects_admin_same_key` and `test_distinct_gov_approver_preserves_dual_approval` in `contracts/src/tests/governance.rs`; `GOVERNANCE.md` distinct-key rule. | A single compromised key could satisfy both sides of dual-approval governance if configured this way. | Fixed (#968): `set_gov_approver` now rejects `approver == admin` with `GovUnauthorized` (code 83) before writing storage, and `GOVERNANCE.md` documents that the admin and approver must be distinct keys. |
 
 ## Severity Summary
 
@@ -157,14 +158,15 @@ Soroban-specific risk considerations:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Open | 0 | 0 | 0 | 0 | 0 |
 | Accepted risk | 0 | 0 | 1 | 2 | 3 |
-| Mitigated | 0 | 3 | 6 | 3 | 12 |
-| **Total** | **0** | **3** | **7** | **5** | **15** |
+| Mitigated | 0 | 3 | 7 | 3 | 13 |
+| **Total** | **0** | **3** | **8** | **5** | **16** |
 
 ## Current Security Posture
 
 Strengths:
 
 - Role separation is explicit: admin, oracle, and user calls each authenticate the relevant address.
+- Governance dual control requires distinct keys: `set_gov_approver` rejects the admin address with `GovUnauthorized` (code 83).
 - One active round is enforced and tested.
 - Emergency pause now exists and blocks high-risk mutations.
 - Oracle resolution requires a structured payload with price, timestamp, and round binding.

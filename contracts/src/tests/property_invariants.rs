@@ -287,6 +287,129 @@ proptest! {
     }
 }
 
+// ─── Side-pool conservation property test (Issue #1008) ──────────────────────
+//
+// Invariant: for an Up/Down round, after any sequence of bet attempts,
+// `round.pool_up + round.pool_down == sum of all accepted stakes`. Accepted
+// bets add exactly their stake to the matching side's pool. Rejected bets
+// (invalid amount, insufficient balance, duplicate bet, etc.) leave both
+// pools unchanged. Stakes are stroops with no fee at bet time, so the
+// identity is exact. The generated sequence is included in every assertion
+// message, and proptest prints the seed on failure for reproduction.
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn side_pool_sum_equals_accepted_stakes(
+        bets in proptest::collection::vec(
+            (0usize..4usize, any::<bool>(), -500_000_000i128..1_500_000_000i128),
+            1..=16usize,
+        ),
+    ) {
+        let env = Env::default();
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        env.mock_all_auths();
+        client.initialize(&admin, &oracle);
+        client.update_oracle_heartbeat(&0u32);
+
+        let users = [
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+        ];
+        for user in &users {
+            client.mint_initial(user);
+        }
+
+        client.create_round(&1_0000000u128, &None);
+
+        let mut accepted_up: i128 = 0;
+        let mut accepted_down: i128 = 0;
+
+        for (user_idx, is_up, amount) in bets.iter() {
+            let user = &users[*user_idx];
+            let side = if *is_up { BetSide::Up } else { BetSide::Down };
+
+            let before = client
+                .get_active_round()
+                .expect("active round must exist during the bet sequence");
+            let result = client.try_place_bet(user, amount, &side);
+            let after = client
+                .get_active_round()
+                .expect("active round must exist after a bet attempt");
+
+            if result.is_ok() {
+                let (expected_up, expected_down) = if *is_up {
+                    (before.pool_up + *amount, before.pool_down)
+                } else {
+                    (before.pool_up, before.pool_down + *amount)
+                };
+                prop_assert_eq!(
+                    after.pool_up,
+                    expected_up,
+                    "accepted Up bet pool mismatch; bets={:?}",
+                    bets
+                );
+                prop_assert_eq!(
+                    after.pool_down,
+                    expected_down,
+                    "accepted bet pool mismatch; bets={:?}",
+                    bets
+                );
+                if *is_up {
+                    accepted_up += *amount;
+                } else {
+                    accepted_down += *amount;
+                }
+            } else {
+                prop_assert_eq!(
+                    after.pool_up,
+                    before.pool_up,
+                    "rejected bet changed pool_up; bets={:?}",
+                    bets
+                );
+                prop_assert_eq!(
+                    after.pool_down,
+                    before.pool_down,
+                    "rejected bet changed pool_down; bets={:?}",
+                    bets
+                );
+            }
+
+            prop_assert_eq!(
+                after.pool_up,
+                accepted_up,
+                "pool_up != accepted Up stakes; bets={:?}",
+                bets
+            );
+            prop_assert_eq!(
+                after.pool_down,
+                accepted_down,
+                "pool_down != accepted Down stakes; bets={:?}",
+                bets
+            );
+        }
+
+        let round = client.get_active_round().expect("active round must exist");
+        prop_assert_eq!(
+            round.pool_up + round.pool_down,
+            accepted_up + accepted_down,
+            "pool_up + pool_down != sum of accepted stakes; bets={:?} pool_up={} pool_down={} accepted_up={} accepted_down={}",
+            bets,
+            round.pool_up,
+            round.pool_down,
+            accepted_up,
+            accepted_down
+        );
+    }
+}
+
 // ─── Fee-conservation property tests ─────────────────────────────────────────
 //
 // These four suites assert: user_payouts + treasury_delta == pot

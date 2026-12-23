@@ -586,3 +586,56 @@ fn test_amendment_unknown_id() {
     assert_eq!(err_code(client.try_veto_amendment(&approver, &42)), 80);
     assert_eq!(err_code(client.try_activate_amendment(&admin, &42)), 80);
 }
+
+/// Issue #968: the admin address cannot also be the governance approver.
+#[test]
+fn test_set_gov_approver_rejects_admin_same_key() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    client.initialize(&admin, &oracle);
+
+    let res = client.try_set_gov_approver(&admin);
+    assert_eq!(err_code(res), ContractError::GovUnauthorized as u32);
+    assert_eq!(ContractError::GovUnauthorized as u32, 83);
+    assert_eq!(
+        client.get_gov_approver(),
+        None,
+        "admin must not be stored as its own approver"
+    );
+
+    // A distinct approver is still accepted.
+    let approver = Address::generate(&env);
+    assert_ne!(approver, admin);
+    client.set_gov_approver(&approver);
+    assert_eq!(client.get_gov_approver(), Some(approver));
+}
+
+/// Issue #968 positive path: a distinct approver works and dual approval stays
+/// functional (proposer cannot self-approve; the other key must approve).
+#[test]
+fn test_distinct_gov_approver_preserves_dual_approval() {
+    let (_env, client, admin, approver, _oracle, _user) = setup_governance_env();
+    assert_ne!(admin, approver);
+    assert_eq!(client.get_gov_approver(), Some(approver.clone()));
+
+    let pid = client.propose_gov_action(&admin, &GovAction::PauseProtocol, &None);
+
+    // Same proposer key cannot also approve the proposal.
+    assert_eq!(
+        client.try_approve_gov_proposal(&admin, &pid),
+        Err(Ok(ContractError::GovInvalidState))
+    );
+
+    // The distinct approver approves; the action then executes.
+    client.approve_gov_proposal(&approver, &pid);
+    assert_eq!(
+        client.get_gov_proposal(&pid).unwrap().status,
+        GovProposalStatus::Approved
+    );
+    client.execute_gov_proposal(&admin, &pid);
+    assert!(client.is_paused());
+}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 extern crate alloc;
+use crate::access_control::_enforce_access_control;
 use crate::admin::{
     _ensure_not_paused, _load_attestation_config, _load_deviation_config, _load_hb_config,
     _require_supported_schema,
@@ -283,9 +284,12 @@ pub fn is_round_cancelled(env: Env, round_id: u64) -> bool {
 /// **Checks**:
 /// 1. Schema version is supported.
 /// 2. Caller (`user`) authenticates.
-/// 3. Contract is not in `FullyPaused` mode (Normal & ClaimsOnly are permitted).
-/// 4. Pending winnings must be non-zero — early return for zero-pending (idempotent).
-/// 5. `balance + pending` must not overflow i128 (guarded by `payout_add`).
+/// 3. Access-control policy admits `user` — a denylisted address is rejected
+///    with [`ContractError::AccessDenied`] (code 79), and in allowlist mode a
+///    non-allowlisted address is rejected before any state changes.
+/// 4. Contract is not in `FullyPaused` mode (Normal & ClaimsOnly are permitted).
+/// 5. Pending winnings must be non-zero — early return for zero-pending (idempotent).
+/// 6. `balance + pending` must not overflow i128 (guarded by `payout_add`).
 ///
 /// Note: `balance()` internally extends the TTL of the Balance storage key
 /// (a read-side persistence operation). This is benign — TTL bumping does not
@@ -317,6 +321,7 @@ pub fn claim_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
     // ── Checks ────────────────────────────────────────────────────────────
     _require_supported_schema(&env)?;
     user.require_auth();
+    _enforce_access_control(&env, &user)?;
     _ensure_not_paused(&env)?; // rejects FullyPaused; allows Normal & ClaimsOnly
 
     let key = DataKeyScoped::PendingWinnings(user.clone());
@@ -380,9 +385,12 @@ pub fn claim_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
 ///    [`claim_winnings`] requires — an operator submitting this batch must
 ///    bundle each user's own pre-authorized signature; this function does
 ///    not grant itself any elevated claim authority over admin/operator auth.
-/// 6. Pending winnings must be non-zero, or the user is skipped as a no-op
+/// 6. Access-control policy admits the user (denylist / allowlist), exactly
+///    as [`claim_winnings`] requires. A denied user aborts the whole batch
+///    with [`ContractError::AccessDenied`] before any state changes commit.
+/// 7. Pending winnings must be non-zero, or the user is skipped as a no-op
 ///    (idempotent, matching [`claim_winnings`]'s single-claim behaviour).
-/// 7. `balance + pending` must not overflow i128 (guarded by `payout_add`).
+/// 8. `balance + pending` must not overflow i128 (guarded by `payout_add`).
 ///
 /// **Effects** and **Interactions** per user mirror [`claim_winnings`]
 /// exactly (remove `PendingWinnings` first, then write the new balance, then
@@ -425,6 +433,7 @@ pub fn claim_many(env: Env, users: Vec<Address>) -> Result<Vec<i128>, ContractEr
     for user in users.iter() {
         // ── Checks (per user) ────────────────────────────────────────────
         user.require_auth();
+        _enforce_access_control(&env, &user)?;
 
         let key = DataKeyScoped::PendingWinnings(user.clone());
         let pending: i128 = env.storage().persistent().get(&key).unwrap_or(0);
