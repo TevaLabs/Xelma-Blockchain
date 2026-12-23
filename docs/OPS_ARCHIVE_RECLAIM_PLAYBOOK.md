@@ -166,7 +166,15 @@ simulate with `--send=no` and skip users that return `#86`.
 
 ---
 
-## 3. Linked entrypoints
+## 3. Dispute-window finalize (separate playbook)
+
+Rounds resolved while `dispute_ledgers > 0` are staged as `PendingOutcome` and
+must be closed by a keeper: `finalize_round` at/after deadline (normal) or
+`void_round` before deadline (incident refund). See
+[OPS_DISPUTE_FINALIZE_PLAYBOOK.md](OPS_DISPUTE_FINALIZE_PLAYBOOK.md) for
+commands, SLOs, failure modes, and the void-vs-finalize checklist.
+
+## 4. Linked entrypoints
 
 | Entrypoint                                | Public wrapper                                                         | Implementation                                                             |
 |-------------------------------------------|------------------------------------------------------------------------|----------------------------------------------------------------------------|
@@ -193,4 +201,5 @@ Related: [`STATUS_CODES.md`](STATUS_CODES.md) (runtime modes),
 [`archive_queries_guide.md`](archive_queries_guide.md),
 [`storage_lifecycle.md`](storage_lifecycle.md),
 [`EVENT_SCHEMA.md`](EVENT_SCHEMA.md),
-[`DEPLOYMENT_RUNBOOK.md`](DEPLOYMENT_RUNBOOK.md).
+[`DEPLOYMENT_RUNBOOK.md`](DEPLOYMENT_RUNBOOK.md),
+[`OPS_DISPUTE_FINALIZE_PLAYBOOK.md`](OPS_DISPUTE_FINALIZE_PLAYBOOK.md).

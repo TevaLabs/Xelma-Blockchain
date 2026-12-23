@@ -64,6 +64,7 @@ The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.
 - Admin and oracle role access.
 - Contract pause status and any rejected actions.
 - Ledger-level errors in the oracle and operator tooling.
+- Pending dispute outcomes: alert when a `("round","pending")` event has no matching `("round","finalized")`/`("round","voided")` past `deadline_ledger + grace` (see [OPS_DISPUTE_FINALIZE_PLAYBOOK.md](OPS_DISPUTE_FINALIZE_PLAYBOOK.md)). `scripts/health_probe/health_probe.sh` covers pause/oracle/round health but not pending dispute outcomes.
 
 ## 4. Rollback and incident response
 
@@ -124,6 +125,30 @@ entrypoints, is in
   `#22 ContractPaused` (FullyPaused; ClaimsOnly is allowed).
 
 ---
+
+## 7.3 Dispute-window finalize / void keeper
+
+When `dispute_ledgers > 0`, oracle resolution stages a pending outcome instead of
+settling immediately. A keeper must finalize after the deadline (normal path) or
+void before it (incident path).
+
+```bash
+# Config
+stellar contract invoke --id <CONTRACT_ID> --source <ADMIN> --network <NETWORK> -- \
+  set_dispute_ledgers --ledgers 120
+stellar contract invoke --id <CONTRACT_ID> --source <ADMIN> --network <NETWORK> --send=no -- \
+  get_dispute_ledgers
+
+# Simulate then submit (permissionless)
+stellar contract invoke --id <CONTRACT_ID> --source <KEEPER> --network <NETWORK> --send=no -- \
+  finalize_round --round_id <ROUND_ID>
+stellar contract invoke --id <CONTRACT_ID> --source <KEEPER> --network <NETWORK> -- \
+  finalize_round --round_id <ROUND_ID>
+```
+
+- Watch `("round","pending")`, `("round","finalized")`, `("round","voided")`, and `("round","summary")` (see [EVENT_SCHEMA.md](EVENT_SCHEMA.md)).
+- Failure modes: `#16 RoundNotEnded` (finalize too early), `#27 RoundNotCancellable` (void too late/missing), `#10 NoActiveRound` (no pending outcome), `#22 ContractPaused`.
+- Full steps, SLOs, and void-vs-finalize checklist: [OPS_DISPUTE_FINALIZE_PLAYBOOK.md](OPS_DISPUTE_FINALIZE_PLAYBOOK.md).
 
 ## 8. Post-deployment
 
