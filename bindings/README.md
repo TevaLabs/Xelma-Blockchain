@@ -173,6 +173,10 @@ if (simulated) {
 | `StakeExceedsMaxError`     | 28            | Bet exceeds the max stake cap    |
 | `ExposureCapExceededError` | 29            | User exposure exceeds round cap  |
 | `NoRoundTemplateError`     | 65            | No round template configured     |
+| `DisputeWindowExpiredError` | 91           | Dispute window expired or not configured |
+| `ClaimLockedError`         | 92            | Claim locked until dispute window elapses |
+| `InsuranceInvalidSplitError` | 99          | Insurance payout split does not sum to covered balance |
+| `InsuranceInsufficientFundError` | 100     | Insurance fund cannot cover the claim |
 
 All typed exceptions extend `XelmaError` (which extends `Error`), so you
 can catch specific types or the base class.

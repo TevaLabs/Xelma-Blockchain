@@ -13,6 +13,10 @@ import {
   ExposureCapExceededError,
   NoRoundTemplateError,
   AccessDeniedError,
+  DisputeWindowExpiredError,
+  ClaimLockedError,
+  InsuranceInvalidSplitError,
+  InsuranceInsufficientFundError,
   wrapContractError,
   type MintResult,
   type ClaimResult,
@@ -217,6 +221,39 @@ describe("wrapContractError", () => {
     const err = wrapContractError({ code: 79 });
     expect(err).toBeInstanceOf(AccessDeniedError);
     expect((err as AccessDeniedError).variant).toBe("AccessDenied");
+  });
+
+  it.each([
+    [91, DisputeWindowExpiredError, "DisputeWindowExpired"],
+    [92, ClaimLockedError, "ClaimLocked"],
+    [99, InsuranceInvalidSplitError, "InsuranceInvalidSplit"],
+    [100, InsuranceInsufficientFundError, "InsuranceInsufficientFund"],
+  ] as const)(
+    "maps code %i to %s",
+    (code, cls, variant) => {
+      const err = wrapContractError({ code });
+      expect(err).toBeInstanceOf(cls);
+      expect(err).toBeInstanceOf(XelmaError);
+      expect((err as XelmaError).code).toBe(code);
+      expect((err as XelmaError).variant).toBe(variant);
+      expect((err as Error).name).toBe(cls.name);
+      expect((err as Error).message).toBeTruthy();
+    },
+  );
+
+  it("maps dispute and insurance codes parsed from error messages", () => {
+    expect(wrapContractError(new Error("contract error code 91"))).toBeInstanceOf(
+      DisputeWindowExpiredError,
+    );
+    expect(wrapContractError(new Error("contract error code 92"))).toBeInstanceOf(
+      ClaimLockedError,
+    );
+    expect(wrapContractError(new Error("contract error code 99"))).toBeInstanceOf(
+      InsuranceInvalidSplitError,
+    );
+    expect(wrapContractError(new Error("contract error code 100"))).toBeInstanceOf(
+      InsuranceInsufficientFundError,
+    );
   });
 });
 
