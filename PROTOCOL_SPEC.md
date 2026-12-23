@@ -404,9 +404,9 @@ When changing protocol behavior:
 5. Update `MIGRATION.md` for breaking ABI, storage, event, or error changes.
 6. Regenerate and validate TypeScript bindings for public ABI changes.
 
-## Participant Access Control Matrix (Current Behavior — Policy Pending Maintainer Confirmation)
+## Participant Access Control Matrix (Policy: Retain Current Gating — Option A)
 
-> **Status:** Documents **current behavior as implemented** in `contracts/src/access_control.rs`, `contracts/src/betting.rs`, and `contracts/src/settlement.rs`. Intended minting and cash-out policy is pending maintainer confirmation (see open policy questions below).
+> **Policy:** Retain current gating (**Option A**) as implemented in `contracts/src/access_control.rs`, `contracts/src/betting.rs`, and `contracts/src/settlement.rs` (Issue #993).
 
 ### Gate Placement and Caller/Recipient Binding
 
@@ -442,11 +442,18 @@ No entrypoint checks `_enforce_access_control` on one address while minting, bet
 | **Both markers in storage** (disabled or enabled) | **Rejected** (`AccessDenied`, 79) | **Rejected** (`AccessDenied`, 79) | **Allowed** | **Rejected** (`AccessDenied`, 79) |
 | **`Admin` / `Oracle` caller** (no implicit exemption) | Same as regular caller above (rejected unless open or allowlisted and not denylisted) | Same as regular caller above | **Allowed** | Same as regular caller above |
 
-### Open Policy Questions (Current Behavior; Policy Pending Maintainer Confirmation)
+### Documented Policy and Rationale (Option A)
 
-1. **Hackathon faucet (`mint_initial`) — open mint vs. gated mint (Issue #993):**
-   - **Current behavior:** `mint_initial` calls `_enforce_access_control`. In allowlist mode, non-allowlisted addresses cannot mint `1000 vXLM`; in open mode, anyone not on the denylist can mint (fresh keys can still bypass a per-address denylist in open mode).
-   - **Pending maintainer confirmation:** Should `mint_initial` remain gated by `_enforce_access_control` (preventing unauthorized/denylisted accounts from holding virtual balances in private/allowlisted deployments), or be an open hackathon faucet while gating only betting/cash-out (so users can mint/inspect balances prior to allowlisting)?
-2. **Post-bet exclusion on `cash_out_early` and `reveal_prediction`:**
-   - **Current behavior:** `claim_winnings` and `claim_many` are ungated, allowing excluded (denylisted or de-allowlisted) users to withdraw settled winnings and cancellation/void refunds. By contrast, `cash_out_early` and `reveal_prediction` are gated by `_enforce_access_control`, blocking an excluded user from exiting early during the `Running` phase or revealing a previously committed prediction.
-   - **Pending maintainer confirmation:** Confirm whether blocking `cash_out_early` and `reveal_prediction` for users excluded mid-round is intended, or if existing position/commitment holders should be allowed to exit/reveal while only new entries are blocked.
+- **Minting (`mint_initial`)**: Stays gated by `_enforce_access_control` exactly as implemented today in `contracts/src/betting.rs`. In allowlist mode, non-allowlisted addresses cannot mint; denylisted addresses are blocked in both modes.
+  - **Zero behavior change**: No `COMPATIBILITY_POLICY.md` note and no migration impact for existing deployments.
+  - **Balance containment**: Prevents unauthorized or denylisted accounts from holding virtual balances in private/allowlisted deployments.
+  - **Safer default**: Retaining the existing gate is the conservative baseline; opening the faucet is a deliberate behavior change that can be proposed separately.
+- **Open-mode denylist limitation**: In open (`AccessControlEnabled == false`) mode, a per-address denylist can be bypassed with fresh keys because anyone can mint to a new address. That limitation is inherent to a per-address denylist without allowlisting and is documented here rather than changed.
+- **Claims vs. mid-round exits**: `claim_winnings` and `claim_many` remain ungated so users excluded after placing a bet can still withdraw settled winnings and cancellation/void refunds; `cash_out_early` and `reveal_prediction` remain gated as implemented today.
+
+### Alternatives Considered
+
+- **Option B (open hackathon faucet)**: Remove `_enforce_access_control` from `mint_initial` while keeping betting/cash-out gated so any user can pre-mint before allowlisting.
+- **Option C (denylist-only mint gate)**: Enforce only `Denylisted(user)` on `mint_initial` while ignoring allowlist mode.
+
+Both Option B and Option C would change observable contract behavior (`mint_initial` admission), require a `COMPATIBILITY_POLICY.md` classification note, and should be proposed in a separate issue/PR if desired.
