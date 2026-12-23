@@ -176,3 +176,30 @@ cargo test --all-targets
 - [ ] Verify `get_protocol_status()` returns `Active` (mode 0).
 - [ ] Execute smoke test round (`create_round`, `place_bet`, `resolve_round`).
 - [ ] Notify community and publish incident post-mortem.
+
+### Resume-to-Normal Checklist (From ClaimsOnly or Paused)
+
+1. **Verify claims drained & state reconciled**
+   - Confirm no open/unclaimed payouts remain in the incident cohort (or that remaining balances are accounted for under the no-funds-stuck invariant).
+   - Confirm is_paused() and get_protocol_status() match expected pre-resume state, and verify schema compatibility.
+   - Check error/status mappings in [STATUS_CODES.md](./STATUS_CODES.md) and [CONTRACT_ERRORS.md](./CONTRACT_ERRORS.md).
+2. **Restore Normal runtime mode (mode = 0)**
+   - If currently paused (mode 2), clear pause first or set runtime mode to   via admin set_runtime_mode:
+     `ash
+     stellar contract invoke --id <CONTRACT_ID> --source <ADMIN_IDENTITY> --network <NETWORK> -- unpause_contract
+     stellar contract invoke --id <CONTRACT_ID> --source <ADMIN_IDENTITY> --network <NETWORK> -- set_runtime_mode --mode 0
+     `
+   - Verify status reads back as Normal / Active:
+     `ash
+     stellar contract invoke --id <CONTRACT_ID> --network <NETWORK> -- get_protocol_status
+     `
+3. **Smoke test round creation & betting**
+   - Run a small staging/testnet smoke check (create_round and place_bet) and confirm events/balances update without errors:
+     `ash
+     stellar contract invoke --id <CONTRACT_ID> --source <OPERATOR_IDENTITY> --network <NETWORK> -- create_round --duration_ledgers <N> --max_units <NONE_OR_U64>
+     stellar contract invoke --id <CONTRACT_ID> --source <TEST_USER_IDENTITY> --network <NETWORK> -- place_bet --user <TEST_USER_ADDRESS> --amount <AMOUNT> --side Up
+     `
+4. **Failure signs & rollback triggers**
+   - **ContractPaused / stuck ClaimsOnly:** set_runtime_mode rejected due to unsupported schema version or active pause guard; re-check migration/pause state before retrying.
+   - **Auth / role rejection:** Non-admin caller or missing signing identity; verify <ADMIN_IDENTITY> matches Admin (never embed keys or seed phrases in commands/logs).
+   - **Unexpectedly high pending claims or balance drift:** Stop smoke testing, re-enter ClaimsOnly (--mode 1), and audit settlement/refund events before resuming.
