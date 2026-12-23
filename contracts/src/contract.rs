@@ -1098,8 +1098,10 @@ impl VirtualTokenContract {
 
     /// Claims pending winnings for up to `MAX_CLAIM_BATCH_SIZE` users in one
     /// call. All-or-nothing: any failure (batch too large, a duplicate
-    /// address, or a missing per-user auth) reverts every effect in this
-    /// call. See `settlement::claim_many` for full semantics.
+    /// address, a missing per-user auth, or a `balance + pending` overflow)
+    /// reverts every effect in this call, including claims already applied to
+    /// earlier addresses, and commits no claim event. See
+    /// `settlement::claim_many` for full semantics.
     pub fn claim_many(env: Env, users: Vec<Address>) -> Result<Vec<i128>, ContractError> {
         settlement::claim_many(env, users)
     }
