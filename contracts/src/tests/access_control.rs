@@ -308,6 +308,88 @@ fn test_denylist_blocks_cashout() {
     assert_eq!(cashout, Err(Ok(ContractError::AccessDenied)));
 }
 
+/// `test_denylist_blocks_claim_winnings` — a denylisted address cannot claim
+/// pending winnings. The call fails with `AccessDenied` (code 79), no balance
+/// changes, and the pending winnings slot stays intact for a later claim.
+#[test]
+fn test_denylist_blocks_claim_winnings() {
+    let (env, client, _admin, _oracle) = setup();
+    let user = Address::generate(&env);
+
+    client.mint_initial(&user);
+    client.create_round(&1_0000000, &None);
+    client.place_bet(&user, &100_0000000, &BetSide::Up);
+    client.cancel_round(&0u32);
+
+    let pending_before = client.get_pending_winnings(&user);
+    let balance_before = client.balance(&user);
+    assert_eq!(pending_before, 100_0000000);
+    assert_eq!(balance_before, 900_0000000);
+
+    client.add_denylisted(&user);
+    assert_eq!(client.get_access_state(&user), AccessState::Denylisted);
+
+    let result = client.try_claim_winnings(&user);
+    assert_eq!(result, Err(Ok(ContractError::AccessDenied)));
+    assert_eq!(ContractError::AccessDenied as u32, 79);
+
+    assert_eq!(
+        client.balance(&user),
+        balance_before,
+        "denied claim must not transfer funds"
+    );
+    assert_eq!(
+        client.get_pending_winnings(&user),
+        pending_before,
+        "denied claim must not consume pending winnings"
+    );
+
+    // Lifting the block restores the claim: the stake was preserved.
+    client.remove_denylisted(&user);
+    assert_eq!(client.claim_winnings(&user), pending_before);
+    assert_eq!(client.balance(&user), balance_before + pending_before);
+    assert_eq!(client.get_pending_winnings(&user), 0);
+}
+
+/// `test_denylist_blocks_claim_many` — the batch claim path enforces the same
+/// denylist rule. A denied user aborts the whole batch with `AccessDenied`
+/// (code 79) before any balance or pending slot changes commit.
+#[test]
+fn test_denylist_blocks_claim_many() {
+    let (env, client, _admin, _oracle) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.mint_initial(&alice);
+    client.mint_initial(&bob);
+    client.create_round(&1_0000000, &None);
+    client.place_bet(&alice, &100_0000000, &BetSide::Up);
+    client.place_bet(&bob, &50_0000000, &BetSide::Down);
+    client.cancel_round(&0u32);
+
+    let alice_pending = client.get_pending_winnings(&alice);
+    let bob_pending = client.get_pending_winnings(&bob);
+    let alice_balance = client.balance(&alice);
+    let bob_balance = client.balance(&bob);
+    assert!(alice_pending > 0);
+    assert!(bob_pending > 0);
+
+    client.add_denylisted(&bob);
+
+    let mut users = soroban_sdk::Vec::<Address>::new(&env);
+    users.push_back(alice.clone());
+    users.push_back(bob.clone());
+
+    let result = client.try_claim_many(&users);
+    assert_eq!(result, Err(Ok(ContractError::AccessDenied)));
+    assert_eq!(ContractError::AccessDenied as u32, 79);
+
+    assert_eq!(client.balance(&alice), alice_balance);
+    assert_eq!(client.balance(&bob), bob_balance);
+    assert_eq!(client.get_pending_winnings(&alice), alice_pending);
+    assert_eq!(client.get_pending_winnings(&bob), bob_pending);
+}
+
 /// `test_protocol_health_reports_access_mode` — enabling allowlist mode is
 /// surfaced as the informational `ACCESS_RESTRICTED` (7) status code when the
 /// rest of the protocol is otherwise healthy.
