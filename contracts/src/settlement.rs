@@ -392,12 +392,38 @@ pub fn claim_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
 ///
 /// # All-or-nothing
 ///
-/// This function performs no manual two-phase validate/commit: Soroban
-/// discards every storage write made during a host function invocation that
-/// returns `Err`, so returning `Err` at any point — cap check, duplicate
-/// check, a missing per-user auth, or a `payout_add` overflow — atomically
-/// reverts every effect already applied earlier in the same call, including
-/// balance/pending-winnings updates for users processed before the failure.
+/// This function performs no manual two-phase validate/commit: the host
+/// provides the transactionality. Returning `Err` at any point — cap check,
+/// duplicate check, a missing per-user auth, a `payout_add` overflow (virtual
+/// mode), or a rejected token payout (RealToken mode) — atomically reverts
+/// every effect already applied earlier in the same call, including
+/// balance/pending-winnings updates and token transfers for users processed
+/// before the failure, so `PendingWinnings` and account balances cannot
+/// desynchronise.
+///
+/// The guarantee comes from the invocation frame, not from this code:
+///
+/// - `Host::push_context` snapshots the storage map of the frame, and
+///   `Host::pop_context` restores it when the frame exits with `Err`
+///   (`soroban-env-host` `host/frame.rs`). Every write below — the
+///   `PendingWinnings` removal, its `PendingWinningsUpdatedAt` companion, and
+///   `_set_balance` — happens inside a single frame, so a later failure
+///   discards all of them.
+/// - Events published before the failure are not committed either: the host
+///   keeps them but flags them `failed_call`, and only unflagged events reach
+///   the transaction's event stream. No indexer can observe a claim for a user
+///   whose batch was reverted.
+/// - No partially-applied cross-contract state can survive either: in
+///   RealToken mode the only Interaction is `CollateralAdapter::payout`, a
+///   token `transfer` invoked from this same transaction. A sub-invocation's
+///   writes land in the parent's storage map, so they are discarded with it
+///   when the batch fails (pinned by
+///   `tests::claim_many::test_claim_many_real_token_mid_batch_failure_reverts_token_payouts`).
+///
+/// These properties are pinned by tests rather than assumed; see
+/// `tests::claim_many::test_claim_many_mid_batch_auth_failure_rolls_back_earlier_claims`,
+/// `tests::claim_many::test_claim_many_mid_batch_overflow_rolls_back_earlier_claims`,
+/// and `tests::cei_ordering::test_claim_many_mid_batch_failure_is_atomic`.
 ///
 /// # Returns
 ///

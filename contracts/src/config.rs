@@ -1538,7 +1538,7 @@ pub fn _apply_config_payload(
 
 #[cfg(test)]
 mod protocol_fee_bps_validation {
-    use super::{ContractError, _validate_protocol_fee_bps, MAX_PROTOCOL_FEE_BPS};
+    use super::{_validate_protocol_fee_bps, ContractError, MAX_PROTOCOL_FEE_BPS};
 
     #[test]
     fn accepts_none_and_the_closed_range_up_to_the_cap() {

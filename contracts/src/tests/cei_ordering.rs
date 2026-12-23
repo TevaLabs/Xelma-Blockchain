@@ -11,11 +11,11 @@
 
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
-use crate::types::{BetSide, ConfigChangeKind};
+use crate::types::{BetSide, ConfigChangeKind, DataKey};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, Events, Ledger as _},
-    Address, Env, TryIntoVal,
+    Address, Env, TryIntoVal, Vec,
 };
 
 /// Must match `CONFIG_TIMELOCK_LEDGERS` in contract.rs.
@@ -173,14 +173,9 @@ fn test_cancel_config_change_cei_key_removed_before_event() {
     let expected_cancelled_at = env.ledger().sequence();
     client.cancel_config_change(&ConfigChangeKind::Windows);
 
-    // Effect: the pending key must be gone.
-    let pending_after = client.get_pending_config_change(&ConfigChangeKind::Windows);
-    assert!(
-        pending_after.is_none(),
-        "PendingConfigChange key must be absent after cancellation (CEI: Effect before Interaction)"
-    );
-
     // Interaction: structured `(config, cancel)` event emitted with (kind, cancelled_at).
+    // Sampled before the storage read below, which starts a new invocation and
+    // discards the previous one's event buffer in the test host.
     let events = env.events().all();
     let cancel_event = events
         .iter()
@@ -198,6 +193,13 @@ fn test_cancel_config_change_cei_key_removed_before_event() {
         parsed.expect("cancel event data must parse as (ConfigChangeKind, u32)");
     assert_eq!(ev_kind, ConfigChangeKind::Windows);
     assert_eq!(ev_cancelled_at, expected_cancelled_at);
+
+    // Effect: the pending key must be gone.
+    let pending_after = client.get_pending_config_change(&ConfigChangeKind::Windows);
+    assert!(
+        pending_after.is_none(),
+        "PendingConfigChange key must be absent after cancellation (CEI: Effect before Interaction)"
+    );
 
     // Idempotency / Effect finality: a second cancellation must fail.
     let result = client.try_cancel_config_change(&ConfigChangeKind::Windows);
@@ -373,4 +375,120 @@ fn test_claim_winnings_respects_runtime_mode() {
 
     // Restore normal mode so subsequent tests aren't affected.
     client.set_runtime_mode(&0u32);
+}
+
+// ─── SR-2026-06-004: claim_many batch ordering and atomicity ─────────────────
+
+/// Stages a user's pending winnings directly, bypassing the bet/resolve flow.
+fn stage_pending(env: &Env, contract_id: &Address, user: &Address, amount: i128) {
+    env.as_contract(contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::PendingWinnings(user.clone()), &amount);
+    });
+}
+
+/// Stages a user's balance directly, used to build the expected event payload.
+fn stage_balance(env: &Env, contract_id: &Address, user: &Address, amount: i128) {
+    env.as_contract(contract_id, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::Balance(user.clone()), &amount);
+    });
+}
+
+/// `claim_many` must clear the `PendingWinnings` slot and credit the balance
+/// (Effects) before publishing the per-user `(claim, winnings)` event
+/// (Interaction), and the event must report the committed state as
+/// `(user, amount_claimed, balance_before, balance_after)`.
+#[test]
+fn test_claim_many_cei_pending_cleared_before_balance_and_event() {
+    let (env, _admin, _oracle, client) = setup();
+    let contract_id = client.address.clone();
+
+    let alice = Address::generate(&env);
+    stage_pending(&env, &contract_id, &alice, 100);
+    stage_balance(&env, &contract_id, &alice, 5);
+
+    let mut users: Vec<Address> = Vec::new(&env);
+    users.push_back(alice.clone());
+
+    let amounts = client.claim_many(&users);
+    assert_eq!(
+        amounts.get(0).unwrap(),
+        100,
+        "claim returns the pending amount"
+    );
+
+    // Interaction: the event reports the post-Effect balances.
+    let events = env.events().all();
+    let (_contract, _topics, data) = events
+        .iter()
+        .rev()
+        .find(|e| {
+            let (_contract, topics, _data) = e;
+            topics.len() == 2
+                && topics.get(0).unwrap().try_into_val(&env) == Ok(symbol_short!("claim"))
+                && topics.get(1).unwrap().try_into_val(&env) == Ok(symbol_short!("winnings"))
+        })
+        .expect("claim_many must publish a (claim, winnings) event");
+
+    #[allow(clippy::type_complexity)]
+    let parsed: Result<(Address, i128, i128, i128), _> = data.try_into_val(&env);
+    let (ev_user, ev_amount, ev_balance_before, ev_balance_after) =
+        parsed.expect("event data must parse as (Address, i128, i128, i128)");
+    assert_eq!(ev_user, alice);
+    assert_eq!(ev_amount, 100);
+    assert_eq!(ev_balance_before, 5);
+    assert_eq!(ev_balance_after, 105);
+
+    // Effects: claim slot cleared, balance credited.
+    assert_eq!(client.get_pending_winnings(&alice), 0);
+    assert_eq!(client.balance(&alice), 105);
+
+    // Idempotency: the committed Effects make a second batch a no-op.
+    let again = client.claim_many(&users);
+    assert_eq!(again.get(0).unwrap(), 0, "second batch must claim nothing");
+    assert_eq!(client.balance(&alice), 105);
+}
+
+/// A failure on a later address must not leave the earlier address's Effects
+/// in place: `PendingWinnings` and balances stay as they were before the call.
+#[test]
+fn test_claim_many_mid_batch_failure_is_atomic() {
+    let (env, _admin, _oracle, client) = setup();
+    let contract_id = client.address.clone();
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    stage_pending(&env, &contract_id, &alice, 100);
+    stage_balance(&env, &contract_id, &alice, 5);
+    stage_pending(&env, &contract_id, &bob, 1);
+    stage_balance(&env, &contract_id, &bob, i128::MAX);
+
+    let mut users: Vec<Address> = Vec::new(&env);
+    users.push_back(alice.clone());
+    users.push_back(bob.clone());
+
+    let result = client.try_claim_many(&users);
+    assert_eq!(
+        result,
+        Err(Ok(ContractError::PayoutOverflow)),
+        "second address must fail on the balance + pending overflow"
+    );
+
+    // All-or-nothing: alice was paid before bob failed, so her Effects must be
+    // rolled back with the rest of the invocation.
+    assert_eq!(
+        client.get_pending_winnings(&alice),
+        100,
+        "alice pending winnings must survive a failed batch"
+    );
+    assert_eq!(
+        client.balance(&alice),
+        5,
+        "alice balance must survive a failed batch"
+    );
+    assert_eq!(client.get_pending_winnings(&bob), 1);
+    assert_eq!(client.balance(&bob), i128::MAX);
 }

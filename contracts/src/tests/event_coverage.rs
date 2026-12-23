@@ -1164,10 +1164,7 @@ fn last_protocol_fee_event(env: &Env) -> (u64, i128, i128, u32, u32) {
 
 /// Places a balanced two-sided Up/Down round (100_0000000 each side), enables
 /// a 5% protocol fee, and returns the active round.
-fn prepare_fee_round(
-    env: &Env,
-    client: &VirtualTokenContractClient,
-) -> crate::types::Round {
+fn prepare_fee_round(env: &Env, client: &VirtualTokenContractClient) -> crate::types::Round {
     let alice = Address::generate(env);
     let bob = Address::generate(env);
     client.mint_initial(&alice);
@@ -1225,7 +1222,8 @@ fn test_event_coverage_fee_collected_matches_treasury_credit() {
         "fee_collected must equal the treasury credit"
     );
     assert_eq!(
-        treasury_balance, treasury_before + treasury_delta,
+        treasury_balance,
+        treasury_before + treasury_delta,
         "emitted cumulative treasury must equal the on-chain treasury"
     );
     assert_eq!(bps, 500u32);

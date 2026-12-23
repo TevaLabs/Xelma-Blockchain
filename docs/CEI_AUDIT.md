@@ -1,6 +1,7 @@
 # CEI Pattern Audit — XLM Prediction Market Contract
 
-**Issue:** [#195](https://github.com/TevaLabs/Xelma-Blockchain/issues/195)  
+**Issue:** [#195](https://github.com/TevaLabs/Xelma-Blockchain/issues/195)
+**Addendum:** `claim_many` batch atomicity — [#973](https://github.com/TevaLabs/Xelma-Blockchain/issues/973)  
 **Audit date:** 2026-06-27  
 **Reviewer:** Security maintainer (automated review + manual inspection)  
 **Contract file:** `contracts/src/contract.rs`  
@@ -65,8 +66,9 @@ Read-only functions (`get_*`, `is_*`, `balance`) are excluded.
 | 30 | `apply_scheduled_changes` | any | Schema OK, not paused, pending change exists, activation_ledger reached | Apply config payload (write actual config key), remove PendingConfigChange | Emit `(config, applied)` | PASS | |
 | 31 | `cancel_config_change` | admin | Schema OK, not paused, pending change exists, activation ledger not yet reached | Remove PendingConfigChange | Emit `(config, cancel)` | PASS (fixed) | **CEI fix applied**: storage removal now occurs before event emission. See SR-2026-06-002. |
 | 32 | `mint_initial` | none | Checks if user already minted (balance > 0) | Write balance | None | PASS | |
+| 33 | `claim_many` | each user | Schema OK, not paused, batch ≤ `MAX_CLAIM_BATCH_SIZE`, no duplicate address, per-address `require_auth()`, `balance + pending` no overflow (virtual mode) | Per paid address: remove `PendingWinnings`, remove `PendingWinningsUpdatedAt`, write new balance (virtual mode only) | Emit `(claim, winnings)` per paid address; RealToken mode: `payout(user, pending)` token transfer | PASS (verified) | Batch atomicity rests on host frame rollback (storage, events, sub-invocation token transfers) and is pinned by regression tests — see SR-2026-06-004 |
 
-**Total mutating entrypoints audited: 32 (including aliases)**
+**Total mutating entrypoints audited: 33 (including aliases)**
 **CEI violations found: 2**
 **CEI violations fixed: 2**
 **Remaining open items: 0**
@@ -225,6 +227,68 @@ env.events().publish((symbol_short!("config"), symbol_short!("cancel")), (kind, 
 
 ---
 
+### SR-2026-06-004 — `claim_many`: batch atomicity on mid-batch failure (Verified, Issue #973)
+
+**Scope.** `claim_many` claims pending winnings for up to
+`MAX_CLAIM_BATCH_SIZE` addresses in a single invocation. Each address performs
+the same CEI sequence as `claim_winnings`, and the loop applies the Effects for
+address *N* before address *N+1* is even authorised. A failure at a later index
+therefore happens with earlier addresses already paid inside the same frame.
+
+**State changes per paid address (Effects).**
+1. `DataKeyScoped::PendingWinnings(user)` — removed.
+2. `PendingWinningsUpdatedAtKey(user)` — removed (expiry bookkeeping).
+3. `DataKeyScoped::Balance(user)` — virtual mode only: written with
+   `payout_add(balance, pending)`. In RealToken mode the balance ledger is
+   unused and the same amount leaves escrow as a token transfer instead.
+
+**External interactions.**
+- `user.require_auth()` once per address (authorisation check, not state).
+- One `(claim, winnings)` event per paid address, carrying
+  `(user, amount_claimed, balance_before, balance_after)` — the Interaction is
+  always published after that address's Effects.
+- In RealToken mode (Issue #947) the per-address Interaction is a real
+  cross-contract `token.transfer` from escrow to the user, made through
+  `CollateralAdapter::payout`. It is the only external call in the batch, and
+  in virtual mode (the default) it does not happen at all.
+
+**Failure behaviour.** Every failure path returns `Err` to the caller:
+
+| Failure | Error | When it is detected |
+|---|---|---|
+| batch above `MAX_CLAIM_BATCH_SIZE` | `ClaimBatchTooLarge` | before the loop, no state touched |
+| duplicate address in `users` | `DuplicateClaimAddress` | before the loop, no state touched |
+| an address did not authorise the batch | host auth error | inside the loop, possibly after earlier addresses were paid |
+| `balance + pending` exceeds `i128::MAX` (virtual mode) | `PayoutOverflow` | inside the loop, possibly after earlier addresses were paid |
+| escrow token transfer rejected (RealToken mode) | `CollateralTransferFailed` | inside the loop, possibly after earlier addresses were paid |
+
+**Rollback guarantee (verified, not assumed).**
+- *Storage.* `Host::push_context` snapshots the frame's storage map, and
+  `Host::pop_context` restores it when the frame exits with an error
+  (`soroban-env-host`, `src/host/frame.rs`). The `PendingWinnings` removal, its
+  `PendingWinningsUpdatedAt` companion and the virtual-mode balance write all
+  belong to that frame, so a mid-batch failure discards the claims applied to
+  earlier addresses.
+- *Events.* `Events::rollback` does not drop events recorded in a failed frame;
+  it tags them `EventError::FromFailedCall`, which surfaces as
+  `HostEvent::failed_call = true`. Only unflagged events are part of the
+  committed event stream, so indexers never see a claim for an address whose
+  batch was reverted. The SDK's `Events::all()` helper hides this flag, which is
+  why the regression tests read the host events directly.
+- *Cross-contract state.* A token `transfer` invoked by the adapter is a
+  sub-invocation of the same transaction; its writes land in the parent's
+  storage map and are discarded with it. A user paid in tokens before a later
+  address failed therefore keeps neither tokens nor a cleared claim slot — the
+  escrow balance and `PendingWinnings` both return to their pre-call values,
+  which the RealToken regression test asserts directly.
+- *Result.* `PendingWinnings`, internal balances and escrowed tokens cannot
+  desynchronise: a reverting batch changes none of them, and a successful batch
+  clears the claim slot and pays exactly once for every claimed address.
+
+**Regression tests.** See the `claim_many` tables under "Tests" below.
+
+---
+
 ## Tests (Updated for Issue #260 Hardening)
 
 ### CEI Ordering Tests (`contracts/src/tests/cei_ordering.rs`)
@@ -232,6 +296,8 @@ env.events().publish((symbol_short!("config"), symbol_short!("cancel")), (kind, 
 | Test | Entrypoint | What it verifies |
 |---|---|---|
 | `test_claim_winnings_cei_pending_cleared_after_claim` | `claim_winnings` | After a successful claim, the `PendingWinnings` slot is absent, balance reflects the credited amount, AND the structured event contains `(user, amount, balance_before, balance_after)` |
+| `test_claim_many_cei_pending_cleared_before_balance_and_event` | `claim_many` | Per paid address: the `(claim, winnings)` event reports the post-Effect balances `(user, 100, 5, 105)`, the claim slot is cleared, the balance is credited, and a second batch is a no-op |
+| `test_claim_many_mid_batch_failure_is_atomic` | `claim_many` | Second address overflows on `balance + pending` → `PayoutOverflow`; the first address keeps its `PendingWinnings` and balance |
 | `test_cancel_config_change_cei_key_removed_before_event` | `cancel_config_change` | After cancellation, the `PendingConfigChange` key is absent, the structured `(config, cancel)` event `(kind, cancelled_at)` is emitted, and a second cancellation attempt fails with `CommitmentNotFound` |
 | `test_cancel_config_change_rejected_after_activation` | `cancel_config_change` | Cancellation is rejected once the activation ledger is reached |
 | `test_claim_winnings_respects_runtime_mode` | `claim_winnings` | Claim succeeds in Normal and ClaimsOnly modes; rejected with `ContractPaused` in FullyPaused mode |
@@ -257,6 +323,22 @@ env.events().publish((symbol_short!("config"), symbol_short!("cancel")), (kind, 
 |---|---|
 | `test_event_coverage_claim_winnings` | Updated to validate the 4-element structured event `(user, amount, balance_before, balance_after)` |
 
+### Batch Claim Tests (`contracts/src/tests/claim_many.rs`)
+
+| Test | What it verifies |
+|---|---|
+| `test_claim_many_happy_path_multiple_users` | Bounded batch pays every address in order; repeat batches are no-ops |
+| `test_claim_many_empty_batch_returns_empty_vec` | Empty batch returns an empty vector |
+| `test_claim_many_rejects_batch_over_cap` | Batch above `MAX_CLAIM_BATCH_SIZE` → `ClaimBatchTooLarge`, no state touched |
+| `test_claim_many_accepts_batch_exactly_at_cap` | Batch exactly at the cap is accepted |
+| `test_claim_many_rejects_duplicate_address` | Duplicate address anywhere in the batch → `DuplicateClaimAddress`, no state touched |
+| `test_claim_many_rejects_when_fully_paused` | `claim_many` rejected with `ContractPaused` in `FullyPaused` mode |
+| `test_claim_many_mid_batch_overflow_rolls_back_earlier_claims` | First address paid, second overflows → `PayoutOverflow`; first address's pending winnings and balance are restored, and no claim event is committed (`failed_call` flag checked) |
+| `test_claim_many_mid_batch_auth_failure_rolls_back_earlier_claims` | First address paid, second address never authorised → batch fails; first address's pending winnings and balance are restored, and no claim event is committed |
+| `test_claim_many_duplicate_second_address_rejected_before_effects` | Duplicate of the second address is rejected up front; no balance, pending winnings, or event changes |
+| `test_claim_many_real_token_mid_batch_failure_reverts_token_payouts` | RealToken mode, escrow token rejects the second payout → `CollateralTransferFailed`; the first address's token transfer and claim slot are reverted, escrow is untouched, and a retry pays both users exactly once |
+| `test_claim_many_successful_batch_commits_one_event_per_user` | Positive control for the event assertions: a succeeding batch commits exactly one claim event per paid address |
+
 ---
 
 ## CEI Guidelines for Future Entrypoints
@@ -268,6 +350,7 @@ When adding a new mutating entrypoint:
 3. **Remove/invalidate claim slots before crediting.** In any payout or claim flow, zero-out or remove the pending balance key before writing the new balance.
 4. **Events last.** `env.events().publish(...)` is always the final statement before `Ok(())`.
 5. **Nonce consumption is an Effect.** Mark/consume replay-guard keys after all validation checks but before winner accounting or balance updates.
+6. **Batch entrypoints must be atomic.** Do not trust frame rollback by assumption — when a loop applies Effects before validating later items, add a regression test that fails mid-batch and asserts that earlier items' storage writes are reverted, and that the events of the failed frame are not committed (`HostEvent::failed_call`).
 
 ---
 
