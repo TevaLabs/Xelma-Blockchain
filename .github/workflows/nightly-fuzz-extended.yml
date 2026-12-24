@@ -14,8 +14,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32v1-none
+      - name: Cache Rust registry and build dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Job-specific keys; the action also hashes the compiler and Cargo manifests.
+          key: nightly-fuzz-${{ hashFiles('Cargo.lock') }}
+          cache-targets: "true"
+          cache-bin: "false"
       - name: Run Extended Fuzz Tests
-        run: FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture
+        run: FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle --locked -- --nocapture
       - name: Archive Fuzz Logs & Artifacts
         if: always()
         uses: actions/upload-artifact@v4
