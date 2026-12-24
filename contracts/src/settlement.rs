@@ -4,6 +4,7 @@ use crate::admin::{
     _ensure_not_paused, _load_attestation_config, _load_deviation_config, _load_hb_config,
     _require_supported_schema,
 };
+use crate::collateral::{real_token_adapter, CollateralAdapter};
 use crate::common::{
     _accumulate_pending, _emit_action_rejected, _extend_persistent_ttl, _extend_ttl_symbol,
     _set_balance, balance, payout_add, payout_mul, sort_addresses, DEFAULT_ARCHIVE_RETENTION,
@@ -12,82 +13,27 @@ use crate::common::{
 };
 use crate::config::{_apply_protocol_fee_precision, _apply_protocol_fee_updown, _read_fee_model};
 use crate::errors::ContractError;
+use crate::oracle_committee::{
+    get_committee_members, get_committee_quorum_bps, CommitteePayload, OracleCommittee,
+};
 use crate::settlement_math::{
     classify_price_direction, compute_deviation_bps, compute_updown_winner_payout,
     is_one_sided_pool, total_pot_updown, PriceDirection,
 };
-use crate::storage::clear_round_storage;
+use crate::storage::{
+    clear_round_storage, read_pending_outcome, remove_pending_outcome, write_pending_outcome,
+};
 use crate::types::{
     ArchivedRoundSummary, BetSide, DataKeyCore, DataKeyScoped, DeviationReferenceMode,
     HbGateConfig, LeaderboardEntry, MultiFeedPayload, OneSidedPolicy, OracleHeartbeatRecord,
-    OraclePayload, OracleQuorumConfig, PendingWinningsUpdatedAtKey, PrecisionCommitment,
-    PrecisionPayoutPolicy, PrecisionPrediction, PriceSample, Round, RoundArchiveStatus, RoundMode,
-    TwapSamplesKey, UserOutcomeType, UserPosition, UserRoundOutcome, UserStats,
+    OraclePayload, OracleQuorumConfig, PendingOutcome, PendingWinningsUpdatedAtKey,
+    PrecisionCommitment, PrecisionPayoutPolicy, PrecisionPrediction, PriceSample, Round,
+    RoundArchiveStatus, RoundMode, TwapSamplesKey, UserOutcomeType, UserPosition, UserRoundOutcome,
+    UserStats,
 };
 use alloc::vec::Vec as StdVec;
 use soroban_sdk::xdr::ToXdr;
-use soroban_sdk::{contracttype, symbol_short, Address, Bytes, Env, Map, Symbol, Vec};
-
-#[contracttype]
-#[derive(Clone)]
-struct PendingDisputeSettlement {
-    round: Round,
-    final_price: u128,
-    confidence: Option<u32>,
-    resolved_at_ledger: u32,
-    deadline_ledger: u32,
-}
-
-fn _pending_disputes_key(env: &Env) -> Symbol {
-    Symbol::new(env, "PendingDisputes")
-}
-
-fn _read_pending_dispute(env: &Env, round_id: u64) -> Option<PendingDisputeSettlement> {
-    let key = _pending_disputes_key(env);
-    if env.storage().persistent().has(&key) {
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
-    }
-    let pending: Map<u64, PendingDisputeSettlement> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or(Map::new(env));
-    pending.get(round_id)
-}
-
-fn _write_pending_dispute(env: &Env, settlement: &PendingDisputeSettlement) {
-    let key = _pending_disputes_key(env);
-    let mut pending: Map<u64, PendingDisputeSettlement> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or(Map::new(env));
-    pending.set(settlement.round.round_id, settlement.clone());
-    env.storage().persistent().set(&key, &pending);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
-}
-
-fn _remove_pending_dispute(env: &Env, round_id: u64) {
-    let key = _pending_disputes_key(env);
-    let mut pending: Map<u64, PendingDisputeSettlement> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .unwrap_or(Map::new(env));
-    pending.remove(round_id);
-    if pending.is_empty() {
-        env.storage().persistent().remove(&key);
-    } else {
-        env.storage().persistent().set(&key, &pending);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
-    }
-}
+use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, Map, Vec};
 
 /// Clears only storage owned by the terminal round. A newer active round may
 /// already exist while an older result is inside its dispute window, so this
@@ -380,8 +326,15 @@ pub fn claim_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
         return Ok(0);
     }
 
+    // RealToken mode pays the claim out of escrow instead of crediting the
+    // internal balance (Issue #947).
+    let collateral = real_token_adapter(&env);
     let current_balance = balance(env.clone(), user.clone());
-    let new_balance = payout_add(current_balance, pending)?;
+    let new_balance = if collateral.is_some() {
+        current_balance
+    } else {
+        payout_add(current_balance, pending)?
+    };
 
     // ── Effects ───────────────────────────────────────────────────────────
     // 1. Remove the pending-winnings claim slot first (prevent double-claim).
@@ -389,9 +342,14 @@ pub fn claim_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
     env.storage()
         .persistent()
         .remove(&PendingWinningsUpdatedAtKey(user.clone()));
-    _set_balance(&env, user.clone(), new_balance);
+    if collateral.is_none() {
+        _set_balance(&env, user.clone(), new_balance);
+    }
 
     // ── Interactions ──────────────────────────────────────────────────────
+    if let Some(adapter) = &collateral {
+        adapter.payout(&env, &user, pending)?;
+    }
     // Emit a structured event reflecting the *committed* state so indexers
     // always observe a consistent view (old balance, claimed amount, new balance).
     #[allow(deprecated)]
@@ -462,6 +420,7 @@ pub fn claim_many(env: Env, users: Vec<Address>) -> Result<Vec<i128>, ContractEr
     }
 
     let mut amounts: Vec<i128> = Vec::new(&env);
+    let collateral = real_token_adapter(&env);
 
     for user in users.iter() {
         // ── Checks (per user) ────────────────────────────────────────────
@@ -476,7 +435,11 @@ pub fn claim_many(env: Env, users: Vec<Address>) -> Result<Vec<i128>, ContractEr
         }
 
         let current_balance = balance(env.clone(), user.clone());
-        let new_balance = payout_add(current_balance, pending)?;
+        let new_balance = if collateral.is_some() {
+            current_balance
+        } else {
+            payout_add(current_balance, pending)?
+        };
 
         // ── Effects ───────────────────────────────────────────────────────
         // 1. Remove the pending-winnings claim slot first (prevent double-claim).
@@ -484,9 +447,14 @@ pub fn claim_many(env: Env, users: Vec<Address>) -> Result<Vec<i128>, ContractEr
         env.storage()
             .persistent()
             .remove(&PendingWinningsUpdatedAtKey(user.clone()));
-        _set_balance(&env, user.clone(), new_balance);
+        if collateral.is_none() {
+            _set_balance(&env, user.clone(), new_balance);
+        }
 
         // ── Interactions ──────────────────────────────────────────────────
+        if let Some(adapter) = &collateral {
+            adapter.payout(&env, &user, pending)?;
+        }
         #[allow(deprecated)]
         env.events().publish(
             (symbol_short!("claim"), symbol_short!("winnings")),
@@ -888,133 +856,17 @@ pub fn resolve_round_multi(env: Env, payload: MultiFeedPayload) -> Result<(), Co
         .get(&DataKeyCore::ActiveRound)
         .ok_or(ContractError::NoActiveRound)?;
 
-    // ── Verify round ID ───────────────────────────────────────────────────
-    if payload.round_id != round.start_ledger {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::InvalidOracleRound,
-        );
-        return Err(ContractError::InvalidOracleRound);
-    }
-
-    // ── Cross-network / cross-contract replay protection ──────────────────
-    if payload.network_id != env.ledger().network_id() {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::OracleNetworkMismatch,
-        );
-        return Err(ContractError::OracleNetworkMismatch);
-    }
-    if payload.contract_addr != env.current_contract_address() {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::OracleNetworkMismatch,
-        );
-        return Err(ContractError::OracleNetworkMismatch);
-    }
-
-    // ── Timestamp window check (round-relative economic window) ───────────
-    let current_time = env.ledger().timestamp();
-    if payload.timestamp > current_time {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::FutureOracleData,
-        );
-        return Err(ContractError::FutureOracleData);
-    }
-
-    let skew: u64 = env
-        .storage()
-        .instance()
-        .get(&symbol_short!("otskew"))
-        .unwrap_or(DEFAULT_ORACLE_TIMESTAMP_SKEW);
-
-    let round_start = round.start_timestamp;
-    let round_duration_ledgers = (round.end_ledger)
-        .checked_sub(round.start_ledger)
-        .ok_or(ContractError::Overflow)?;
-    let round_end_estimate = round_start
-        .checked_add(
-            (round_duration_ledgers as u64)
-                .checked_mul(SECONDS_PER_LEDGER)
-                .ok_or(ContractError::Overflow)?,
-        )
-        .ok_or(ContractError::Overflow)?;
-
-    let lower_bound = round_start.saturating_sub(skew);
-    let upper_bound = round_end_estimate.saturating_add(skew);
-
-    if payload.timestamp < lower_bound || payload.timestamp > upper_bound {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::OracleTimestampOutsideWindow,
-        );
-        return Err(ContractError::OracleTimestampOutsideWindow);
-    }
-
-    // ── Oracle heartbeat health gate (parity with single-oracle) ─────────
-    let hb_config = crate::admin::_load_hb_config(&env);
-    if hb_config.strict_mode {
-        let hb_blocked = _check_heartbeat_health_blocked(&env, &hb_config);
-        if hb_blocked {
-            if hb_config.override_armed {
-                crate::admin::_consume_hb_override(&env);
-                #[allow(deprecated)]
-                env.events().publish(
-                    (symbol_short!("oracle"), symbol_short!("hoverride")),
-                    (round.round_id,),
-                );
-            } else {
-                #[allow(deprecated)]
-                env.events().publish(
-                    (symbol_short!("oracle"), symbol_short!("hblocked")),
-                    (round.round_id,),
-                );
-                _emit_action_rejected(
-                    &env,
-                    &oracle,
-                    symbol_short!("resolve"),
-                    ContractError::OracleNotLive,
-                );
-                return Err(ContractError::OracleNotLive);
-            }
-        }
-    }
-
-    // ── Nonce replay protection ───────────────────────────────────────────
-    let nonce_key = DataKeyScoped::ConsumedOracleNonce(round.round_id, payload.nonce);
-    if env.storage().persistent().has(&nonce_key) {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::OracleNonceReused,
-        );
-        return Err(ContractError::OracleNonceReused);
-    }
-    env.storage().persistent().set(&nonce_key, &true);
-
-    // ── Verify round end ledger ───────────────────────────────────────────
-    let current_ledger = env.ledger().sequence();
-    if current_ledger < round.end_ledger {
-        _emit_action_rejected(
-            &env,
-            &oracle,
-            symbol_short!("resolve"),
-            ContractError::RoundNotEnded,
-        );
-        return Err(ContractError::RoundNotEnded);
-    }
+    // ── Round, network, timestamp, heartbeat, nonce and end-ledger checks ─
+    _validate_feed_envelope(
+        &env,
+        &oracle,
+        &round,
+        payload.round_id,
+        &payload.network_id,
+        &payload.contract_addr,
+        payload.timestamp,
+        payload.nonce,
+    )?;
 
     // ── Check min_observations and max cap ────────────────────────────────
     if n < quorum_cfg.min_observations {
@@ -1090,63 +942,7 @@ pub fn resolve_round_multi(env: Env, payload: MultiFeedPayload) -> Result<(), Co
     }
 
     // ── Deviation guardrail check against round start price ───────────────
-    // The multi-feed path still respects the configured max deviation from
-    // the round's start price. This prevents the oracle from using multi-feed
-    // to bypass the single-feed deviation guardrail.
-    _extend_persistent_ttl(&env, &DataKeyCore::OracleMaxDeviationBps);
-    if let Some(max_bps) = env
-        .storage()
-        .persistent()
-        .get::<_, u32>(&DataKeyCore::OracleMaxDeviationBps)
-    {
-        let start_price = round.price_start;
-        if start_price == 0 {
-            return Err(ContractError::InvalidPrice);
-        }
-        let diff = if median_price >= start_price {
-            median_price
-                .checked_sub(start_price)
-                .ok_or(ContractError::Overflow)?
-        } else {
-            start_price
-                .checked_sub(median_price)
-                .ok_or(ContractError::Overflow)?
-        };
-        let diff_bps_u128 = diff
-            .checked_mul(10_000u128)
-            .ok_or(ContractError::Overflow)?
-            / start_price;
-        let diff_bps: u32 = diff_bps_u128
-            .try_into()
-            .map_err(|_| ContractError::Overflow)?;
-
-        let override_armed: bool = env
-            .storage()
-            .persistent()
-            .get(&DataKeyCore::OracleDeviationOverrideArmed)
-            .unwrap_or(false);
-
-        if diff_bps > max_bps && !override_armed {
-            #[allow(deprecated)]
-            env.events().publish(
-                (symbol_short!("oracle"), symbol_short!("rejected")),
-                (round.round_id, start_price, median_price, diff_bps, max_bps),
-            );
-            return Err(ContractError::OracleDeviationExceeded);
-        }
-
-        if diff_bps > max_bps && override_armed {
-            env.storage()
-                .persistent()
-                .remove(&DataKeyCore::OracleDeviationOverrideArmed);
-
-            #[allow(deprecated)]
-            env.events().publish(
-                (symbol_short!("oracle"), symbol_short!("override")),
-                (round.round_id, start_price, median_price, diff_bps, max_bps),
-            );
-        }
-    }
+    _enforce_feed_deviation(&env, &round, median_price)?;
 
     // ── Outlier rejection & quorum check ──────────────────────────────────
     let mut survivors: u32 = 0;
@@ -1211,6 +1007,384 @@ pub fn resolve_round_multi(env: Env, payload: MultiFeedPayload) -> Result<(), Co
     _settle_round_with_price(&env, &round, median_price, None)
 }
 
+/// Resolves the active round from stake-weighted oracle committee reports
+/// (Issue #946).
+///
+/// Additive to `resolve_round` and `resolve_round_multi`, which are unchanged.
+/// The configured oracle submits the payload; **each report must also be
+/// authorised by its feeder**, so the submitter cannot fabricate reports.
+///
+/// Order of checks: price/shape → oracle auth → pause → committee configured
+/// (`OracleNotSet` otherwise) → active round → shared envelope (round,
+/// network, contract, timestamp window, heartbeat, nonce, end ledger) →
+/// per-report timestamp, duplicate feeder (`DuplicateOracleSource`) and
+/// feeder auth → stake-weighted median and quorum (`InsufficientOracleQuorum`
+/// when participating stake is below the quorum) → deviation guardrail →
+/// TWAP sample → settlement through the same helper as the other paths.
+pub fn resolve_round_committee(env: Env, payload: CommitteePayload) -> Result<(), ContractError> {
+    _require_supported_schema(&env)?;
+
+    let n = payload.reports.len();
+    if n == 0 {
+        return Err(ContractError::TooFewObservations);
+    }
+    if n > MAX_ORACLE_OBSERVATIONS {
+        return Err(ContractError::TooFewObservations);
+    }
+    for report in payload.reports.iter() {
+        if report.price <= 0 {
+            return Err(ContractError::InvalidPrice);
+        }
+    }
+
+    _extend_persistent_ttl(&env, &DataKeyCore::Oracle);
+    let oracle: Address = env
+        .storage()
+        .persistent()
+        .get(&DataKeyCore::Oracle)
+        .ok_or(ContractError::OracleNotSet)?;
+    oracle.require_auth();
+    _ensure_not_paused(&env).inspect_err(|&e| {
+        _emit_action_rejected(&env, &oracle, symbol_short!("resolve"), e);
+    })?;
+
+    let members = get_committee_members(&env);
+    if !members.iter().any(|m| m.active) {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::OracleNotSet,
+        );
+        return Err(ContractError::OracleNotSet);
+    }
+    let quorum_bps = get_committee_quorum_bps(&env);
+
+    let round: Round = env
+        .storage()
+        .persistent()
+        .get(&DataKeyCore::ActiveRound)
+        .ok_or(ContractError::NoActiveRound)?;
+
+    _validate_feed_envelope(
+        &env,
+        &oracle,
+        &round,
+        payload.round_id,
+        &payload.network_id,
+        &payload.contract_addr,
+        payload.timestamp,
+        payload.nonce,
+    )?;
+
+    // Individual reports may not be newer than the ledger or older than the
+    // round's window (same skew as the envelope timestamp).
+    let skew: u64 = env
+        .storage()
+        .instance()
+        .get(&symbol_short!("otskew"))
+        .unwrap_or(DEFAULT_ORACLE_TIMESTAMP_SKEW);
+    let lower_bound = round.start_timestamp.saturating_sub(skew);
+    let now = env.ledger().timestamp();
+    let mut seen: Vec<Address> = Vec::new(&env);
+    for report in payload.reports.iter() {
+        if report.timestamp > now {
+            _emit_action_rejected(
+                &env,
+                &oracle,
+                symbol_short!("resolve"),
+                ContractError::FutureOracleData,
+            );
+            return Err(ContractError::FutureOracleData);
+        }
+        if report.timestamp < lower_bound {
+            _emit_action_rejected(
+                &env,
+                &oracle,
+                symbol_short!("resolve"),
+                ContractError::OracleTimestampOutsideWindow,
+            );
+            return Err(ContractError::OracleTimestampOutsideWindow);
+        }
+        if seen.contains(&report.feeder) {
+            _emit_action_rejected(
+                &env,
+                &oracle,
+                symbol_short!("resolve"),
+                ContractError::DuplicateOracleSource,
+            );
+            return Err(ContractError::DuplicateOracleSource);
+        }
+        report.feeder.require_auth();
+        seen.push_back(report.feeder.clone());
+    }
+
+    let aggregated =
+        OracleCommittee::aggregate_reports(&env, &payload.reports, &members, quorum_bps)?;
+    let mut total_active_stake: i128 = 0;
+    for member in members.iter() {
+        if member.active {
+            total_active_stake = total_active_stake.saturating_add(member.stake);
+        }
+    }
+    if !aggregated.quorum_reached {
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("oracle"), symbol_short!("nocmte")),
+            (
+                round.round_id,
+                aggregated.total_stake_weight,
+                total_active_stake,
+                quorum_bps,
+            ),
+        );
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::InsufficientOracleQuorum,
+        );
+        return Err(ContractError::InsufficientOracleQuorum);
+    }
+    let price = u128::try_from(aggregated.price).map_err(|_| ContractError::InvalidPrice)?;
+    if price == 0 {
+        return Err(ContractError::InvalidPrice);
+    }
+
+    _enforce_feed_deviation(&env, &round, price)?;
+
+    #[allow(deprecated)]
+    env.events().publish(
+        (symbol_short!("oracle"), symbol_short!("committee")),
+        (
+            round.round_id,
+            n,
+            aggregated.total_stake_weight,
+            total_active_stake,
+            price,
+        ),
+    );
+
+    _record_twap_sample(&env, price, payload.timestamp);
+    _settle_round_with_price(&env, &round, price, None)
+}
+
+/// Envelope checks shared by the multi-feed and committee settlement paths,
+/// in this order: round id, network, contract, timestamp window, heartbeat
+/// gate, nonce (consumed here), round end ledger.
+#[allow(clippy::too_many_arguments)]
+fn _validate_feed_envelope(
+    env: &Env,
+    oracle: &Address,
+    round: &Round,
+    round_id: u32,
+    network_id: &BytesN<32>,
+    contract_addr: &Address,
+    timestamp: u64,
+    nonce: u64,
+) -> Result<(), ContractError> {
+    let env = env.clone();
+    let oracle = oracle.clone();
+    let network_id = network_id.clone();
+    let contract_addr = contract_addr.clone();
+    // ── Verify round ID ───────────────────────────────────────────────────
+    if round_id != round.start_ledger {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::InvalidOracleRound,
+        );
+        return Err(ContractError::InvalidOracleRound);
+    }
+
+    // ── Cross-network / cross-contract replay protection ──────────────────
+    if network_id != env.ledger().network_id() {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::OracleNetworkMismatch,
+        );
+        return Err(ContractError::OracleNetworkMismatch);
+    }
+    if contract_addr != env.current_contract_address() {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::OracleNetworkMismatch,
+        );
+        return Err(ContractError::OracleNetworkMismatch);
+    }
+
+    // ── Timestamp window check (round-relative economic window) ───────────
+    let current_time = env.ledger().timestamp();
+    if timestamp > current_time {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::FutureOracleData,
+        );
+        return Err(ContractError::FutureOracleData);
+    }
+
+    let skew: u64 = env
+        .storage()
+        .instance()
+        .get(&symbol_short!("otskew"))
+        .unwrap_or(DEFAULT_ORACLE_TIMESTAMP_SKEW);
+
+    let round_start = round.start_timestamp;
+    let round_duration_ledgers = (round.end_ledger)
+        .checked_sub(round.start_ledger)
+        .ok_or(ContractError::Overflow)?;
+    let round_end_estimate = round_start
+        .checked_add(
+            (round_duration_ledgers as u64)
+                .checked_mul(SECONDS_PER_LEDGER)
+                .ok_or(ContractError::Overflow)?,
+        )
+        .ok_or(ContractError::Overflow)?;
+
+    let lower_bound = round_start.saturating_sub(skew);
+    let upper_bound = round_end_estimate.saturating_add(skew);
+
+    if timestamp < lower_bound || timestamp > upper_bound {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::OracleTimestampOutsideWindow,
+        );
+        return Err(ContractError::OracleTimestampOutsideWindow);
+    }
+
+    // ── Oracle heartbeat health gate (parity with single-oracle) ─────────
+    let hb_config = crate::admin::_load_hb_config(&env);
+    if hb_config.strict_mode {
+        let hb_blocked = _check_heartbeat_health_blocked(&env, &hb_config);
+        if hb_blocked {
+            if hb_config.override_armed {
+                crate::admin::_consume_hb_override(&env);
+                #[allow(deprecated)]
+                env.events().publish(
+                    (symbol_short!("oracle"), symbol_short!("hoverride")),
+                    (round.round_id,),
+                );
+            } else {
+                #[allow(deprecated)]
+                env.events().publish(
+                    (symbol_short!("oracle"), symbol_short!("hblocked")),
+                    (round.round_id,),
+                );
+                _emit_action_rejected(
+                    &env,
+                    &oracle,
+                    symbol_short!("resolve"),
+                    ContractError::OracleNotLive,
+                );
+                return Err(ContractError::OracleNotLive);
+            }
+        }
+    }
+
+    // ── Nonce replay protection ───────────────────────────────────────────
+    let nonce_key = DataKeyScoped::ConsumedOracleNonce(round.round_id, nonce);
+    if env.storage().persistent().has(&nonce_key) {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::OracleNonceReused,
+        );
+        return Err(ContractError::OracleNonceReused);
+    }
+    env.storage().persistent().set(&nonce_key, &true);
+
+    // ── Verify round end ledger ───────────────────────────────────────────
+    let current_ledger = env.ledger().sequence();
+    if current_ledger < round.end_ledger {
+        _emit_action_rejected(
+            &env,
+            &oracle,
+            symbol_short!("resolve"),
+            ContractError::RoundNotEnded,
+        );
+        return Err(ContractError::RoundNotEnded);
+    }
+
+    Ok(())
+}
+
+/// Deviation guardrail shared by the multi-feed and committee paths: the
+/// aggregated price may not move further than `OracleMaxDeviationBps` from the
+/// round start price unless the one-shot override is armed.
+fn _enforce_feed_deviation(env: &Env, round: &Round, price: u128) -> Result<(), ContractError> {
+    let env = env.clone();
+    // ── Deviation guardrail check against round start price ───────────────
+    // The multi-feed path still respects the configured max deviation from
+    // the round's start price. This prevents the oracle from using multi-feed
+    // to bypass the single-feed deviation guardrail.
+    _extend_persistent_ttl(&env, &DataKeyCore::OracleMaxDeviationBps);
+    if let Some(max_bps) = env
+        .storage()
+        .persistent()
+        .get::<_, u32>(&DataKeyCore::OracleMaxDeviationBps)
+    {
+        let start_price = round.price_start;
+        if start_price == 0 {
+            return Err(ContractError::InvalidPrice);
+        }
+        let diff = if price >= start_price {
+            price
+                .checked_sub(start_price)
+                .ok_or(ContractError::Overflow)?
+        } else {
+            start_price
+                .checked_sub(price)
+                .ok_or(ContractError::Overflow)?
+        };
+        let diff_bps_u128 = diff
+            .checked_mul(10_000u128)
+            .ok_or(ContractError::Overflow)?
+            / start_price;
+        let diff_bps: u32 = diff_bps_u128
+            .try_into()
+            .map_err(|_| ContractError::Overflow)?;
+
+        let override_armed: bool = env
+            .storage()
+            .persistent()
+            .get(&DataKeyCore::OracleDeviationOverrideArmed)
+            .unwrap_or(false);
+
+        if diff_bps > max_bps && !override_armed {
+            #[allow(deprecated)]
+            env.events().publish(
+                (symbol_short!("oracle"), symbol_short!("rejected")),
+                (round.round_id, start_price, price, diff_bps, max_bps),
+            );
+            return Err(ContractError::OracleDeviationExceeded);
+        }
+
+        if diff_bps > max_bps && override_armed {
+            env.storage()
+                .persistent()
+                .remove(&DataKeyCore::OracleDeviationOverrideArmed);
+
+            #[allow(deprecated)]
+            env.events().publish(
+                (symbol_short!("oracle"), symbol_short!("override")),
+                (round.round_id, start_price, price, diff_bps, max_bps),
+            );
+        }
+    }
+
+    Ok(())
+}
+
 /// Internal helper: dispatches settlement after the settlement price has been
 /// determined (by either the legacy single-oracle path or the multi-feed path).
 ///
@@ -1247,11 +1421,11 @@ fn _settle_round_with_price(
                 0,
                 confidence,
             );
-            _refund_under_threshold(env, round, &threshold_participants)?;
+            let refund_total = _refund_under_threshold(env, round, &threshold_participants)?;
             #[allow(deprecated)]
             env.events().publish(
                 (symbol_short!("round"), symbol_short!("fallback")),
-                (round_id, count, min),
+                (round_id, count, min, refund_total),
             );
             return Ok(());
         }
@@ -1263,9 +1437,9 @@ fn _settle_round_with_price(
         let deadline_ledger = resolved_at_ledger
             .checked_add(dispute_ledgers)
             .ok_or(ContractError::Overflow)?;
-        _write_pending_dispute(
+        write_pending_outcome(
             env,
-            &PendingDisputeSettlement {
+            &PendingOutcome {
                 round: round.clone(),
                 final_price,
                 confidence,
@@ -1395,13 +1569,14 @@ fn _complete_settlement(
 
 /// Permissionlessly voids a resolved round while its dispute window is open.
 /// Payouts and fees remain deferred, so each participant receives exactly the
-/// stake recorded for this round.
+/// stake recorded for this round. All storage effects (pending refunds, archive,
+/// storage cleanup, and pending-dispute removal) complete before emitting the
+/// `(round, voided)` event.
 pub fn void_round(env: Env, round_id: u64) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
     _ensure_not_paused(&env)?;
 
-    let pending =
-        _read_pending_dispute(&env, round_id).ok_or(ContractError::RoundNotCancellable)?;
+    let pending = read_pending_outcome(&env, round_id).ok_or(ContractError::RoundNotCancellable)?;
     if env.ledger().sequence() >= pending.deadline_ledger {
         return Err(ContractError::RoundNotCancellable);
     }
@@ -1487,7 +1662,7 @@ pub fn void_round(env: Env, round_id: u64) -> Result<(), ContractError> {
         pending.confidence,
     );
     _clear_dispute_round_storage(&env, round_id, &participants);
-    _remove_pending_dispute(&env, round_id);
+    remove_pending_outcome(&env, round_id);
 
     #[allow(deprecated)]
     env.events().publish(
@@ -1503,7 +1678,7 @@ pub fn finalize_round(env: Env, round_id: u64) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
     _ensure_not_paused(&env)?;
 
-    let pending = _read_pending_dispute(&env, round_id).ok_or(ContractError::NoActiveRound)?;
+    let pending = read_pending_outcome(&env, round_id).ok_or(ContractError::NoActiveRound)?;
     if env.ledger().sequence() < pending.deadline_ledger {
         return Err(ContractError::RoundNotEnded);
     }
@@ -1514,7 +1689,7 @@ pub fn finalize_round(env: Env, round_id: u64) -> Result<(), ContractError> {
         pending.final_price,
         pending.confidence,
     )?;
-    _remove_pending_dispute(&env, round_id);
+    remove_pending_outcome(&env, round_id);
 
     #[allow(deprecated)]
     env.events().publish(
@@ -2112,11 +2287,13 @@ pub fn _resolve_precision_mode(
         // mixed-reveal case — every participant's stake must be refunded in
         // full rather than silently vanishing from circulation (conservation:
         // sum_refunds == total_pot, fee == 0, no stats mutation).
+        let mut refund_total = 0i128;
         for i in 0..participants.len() {
             if let Some(user) = participants.get(i) {
                 let idx = i as usize;
                 let stake = participant_amounts.get(idx).copied().unwrap_or(0);
                 if stake > 0 {
+                    refund_total = payout_add(refund_total, stake)?;
                     _accumulate_pending(env, user.clone(), stake)?;
                     _persist_user_outcome(
                         env,
@@ -2132,6 +2309,11 @@ pub fn _resolve_precision_mode(
                 }
             }
         }
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("round"), symbol_short!("noreveal")),
+            (round_id, refund_total, 0i128),
+        );
     }
 
     Ok((fee_amount, total_pot))
@@ -2618,8 +2800,9 @@ pub fn _refund_under_threshold(
     env: &Env,
     round: &Round,
     participants: &Vec<Address>,
-) -> Result<(), ContractError> {
+) -> Result<i128, ContractError> {
     let round_id = round.round_id;
+    let mut total_refund = 0i128;
     let round_mode = match round.mode {
         RoundMode::UpDown => 0,
         RoundMode::Precision => 1,
@@ -2630,6 +2813,7 @@ pub fn _refund_under_threshold(
                 if let Some(user) = participants.get(i) {
                     let pos_key = DataKeyScoped::Position(round_id, user.clone());
                     if let Some(pos) = env.storage().persistent().get::<_, UserPosition>(&pos_key) {
+                        total_refund = payout_add(total_refund, pos.amount)?;
                         _accumulate_pending(env, user.clone(), pos.amount)?;
                         let prediction_side = match pos.side {
                             BetSide::Up => 0,
@@ -2673,6 +2857,7 @@ pub fn _refund_under_threshold(
                         refund_amount = commit.amount;
                     }
                     if refund_amount > 0 {
+                        total_refund = payout_add(total_refund, refund_amount)?;
                         _accumulate_pending(env, user.clone(), refund_amount)?;
                         _persist_user_outcome(
                             env,
@@ -2714,7 +2899,7 @@ pub fn _refund_under_threshold(
     env.storage()
         .persistent()
         .remove(&DataKeyCore::PrecisionPositions);
-    Ok(())
+    Ok(total_refund)
 }
 
 /// Domain-separation prefix for oracle attestation messages (Issue #263).

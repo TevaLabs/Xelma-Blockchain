@@ -252,9 +252,19 @@ pub fn withdraw_protocol_fee(
     env.storage().persistent().set(&treasury_key, &new_treasury);
     _extend_persistent_ttl(&env, &treasury_key);
 
-    let recipient_bal: i128 = balance(env.clone(), recipient.clone());
-    let new_bal = payout_add(recipient_bal, amount)?;
-    _set_balance(&env, recipient.clone(), new_bal);
+    // RealToken mode transfers the fee out of escrow (Issue #947); Virtual
+    // mode credits the recipient's internal balance as before.
+    match crate::collateral::real_token_adapter(&env) {
+        Some(adapter) => {
+            use crate::collateral::CollateralAdapter;
+            adapter.collect_fee(&env, &recipient, amount)?;
+        }
+        None => {
+            let recipient_bal: i128 = balance(env.clone(), recipient.clone());
+            let new_bal = payout_add(recipient_bal, amount)?;
+            _set_balance(&env, recipient.clone(), new_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(
@@ -996,6 +1006,14 @@ pub fn _validate_oracle_max_deviation_bps(bps: Option<u32>) -> Result<(), Contra
     Ok(())
 }
 
+/// Validates a protocol-fee rate in basis points.
+///
+/// `None` disables the fee. `Some(bps)` must satisfy
+/// `1 <= bps <= MAX_PROTOCOL_FEE_BPS` (1_000 = 10%). `Some(0)` and anything
+/// above the cap, e.g. `MAX_PROTOCOL_FEE_BPS + 1` or `10_001`, are rejected
+/// with [`ContractError::InvalidProtocolFeeBps`] (Issue #807). Shared by
+/// `schedule_protocol_fee_bps`, the timelocked apply path and governance
+/// `SetProtocolFeeBps`.
 pub fn _validate_protocol_fee_bps(bps: Option<u32>) -> Result<(), ContractError> {
     if let Some(v) = bps {
         if v == 0 || v > MAX_PROTOCOL_FEE_BPS {
@@ -1060,7 +1078,7 @@ pub fn _collect_protocol_fee(
     #[allow(deprecated)]
     env.events().publish(
         (symbol_short!("protocol"), symbol_short!("fee_coll")),
-        (round_id, fee_amount, new_treasury, bps_value, model_value),
+        (round_id, ops_amount, new_treasury, bps_value, model_value),
     );
 
     Ok(())
@@ -1516,4 +1534,32 @@ pub fn _apply_config_payload(
     }
     _emit_config_updated(env, kind.clone(), old_value, payload.clone());
     Ok(())
+}
+
+#[cfg(test)]
+mod protocol_fee_bps_validation {
+    use super::{ContractError, _validate_protocol_fee_bps, MAX_PROTOCOL_FEE_BPS};
+
+    #[test]
+    fn accepts_none_and_the_closed_range_up_to_the_cap() {
+        for bps in [
+            None,
+            Some(1),
+            Some(MAX_PROTOCOL_FEE_BPS - 1),
+            Some(MAX_PROTOCOL_FEE_BPS),
+        ] {
+            assert_eq!(_validate_protocol_fee_bps(bps), Ok(()), "{bps:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_zero_max_plus_one_and_above() {
+        for bps in [0, MAX_PROTOCOL_FEE_BPS + 1, 10_000, 10_001, u32::MAX] {
+            assert_eq!(
+                _validate_protocol_fee_bps(Some(bps)),
+                Err(ContractError::InvalidProtocolFeeBps),
+                "bps={bps}"
+            );
+        }
+    }
 }

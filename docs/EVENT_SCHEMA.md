@@ -129,10 +129,11 @@ refunded, or on cancellation/fallback refund paths.
 
 ---
 
-### `("round", "summary")`
-### `("round", "resolved")`
+### `("round", "resolved")` — legacy
 
-Emitted when a round is settled competitively by the oracle.
+> **Legacy.** Superseded by `("round", "summary")` (status `0`). Kept for reference; indexers must not depend on it.
+
+Previously emitted when a round was settled competitively by the oracle.
 
 | Position | Field         | Type   | Description                                      |
 |----------|---------------|--------|--------------------------------------------------|
@@ -144,6 +145,8 @@ Emitted when a round is settled competitively by the oracle.
 
 ---
 
+### `("round", "summary")`
+
 Emitted exactly once per terminal round transition — competitive resolution,
 admin cancellation, or min-participants fallback. Replaces the previously
 separate `("round", "resolved")`, `("round", "cancelled")`, and
@@ -152,27 +155,30 @@ separate `("round", "resolved")`, `("round", "cancelled")`, and
 This is the **canonical terminal round event**. Indexers should listen for
 `("round", "summary")` and ignore legacy topic names.
 
-The payload carries the full terminal state of the round:
+| Position | Field               | Type   | Description                                                                              |
+|----------|---------------------|--------|------------------------------------------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Monotonically increasing round identifier                                                |
+| 1        | `status`            | `u32`  | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided     |
+| 2        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                                                |
+| 3        | `price_final`       | `u128` | Settlement price from oracle (4 decimal places), or `0` for cancelled/fallback rounds      |
+| 4        | `participant_count` | `u32`  | Total unique user participants                                                           |
+| 5        | `total_pot`         | `i128` | Total accumulated round pot (stroops)                                                    |
+| 6        | `fee_amount`        | `i128` | Protocol fees collected (stroops), `0` for non-competitive paths                          |
+| 7        | `settled_at_ledger` | `u32`  | Ledger sequence number when the round was archived                                       |
+| 8        | `confidence`        | `u32`  | Oracle confidence in basis points; `0` when absent (cancel / fallback)                    |
+| 9        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268)                    |
 
-| Position | Field               | Type         | Description                                                                 |
-|----------|---------------------|--------------|-----------------------------------------------------------------------------|
-| 0        | `version`           | `u32`        | Schema version tag (`0` for this layout). Reserved for future field changes. |
-| 1        | `round_id`          | `u64`        | Monotonically increasing round identifier                                   |
-| 2        | `status`            | `u32`        | Terminal status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund, `3` = Voided |
-| 3        | `mode`              | `u32`        | Round mode: `0` = UpDown, `1` = Precision                                   |
-| 4        | `price_start`       | `u128`       | Opening price at round start (4 decimal places)                             |
-| 5        | `price_final`       | `u128`       | Settlement price from oracle, or `0` for cancelled/fallback rounds           |
-| 6        | `pool_up`           | `i128`       | Total Up-side pool at terminal time (stroops)                                |
-| 7        | `pool_down`         | `i128`       | Total Down-side pool at terminal time (stroops)                              |
-| 8        | `participant_count` | `u32`        | Total unique user participants                                               |
-| 9        | `total_pot`         | `i128`       | Total accumulated round pot (stroops)                                        |
-| 10       | `fee_amount`        | `i128`       | Protocol fees collected (stroops), `0` for non-competitive paths             |
-| 11       | `settled_at_ledger` | `u32`        | Ledger sequence number when the round was archived                           |
-| 12       | `confidence`        | `Option<u32>` | Oracle confidence in basis points (`None` for cancel / fallback; staged value for void) |
+Notes for admin cancellation (`cancel_round(reason)`): exactly one
+`("round", "summary")` event is emitted with `status = 1`, `price_final = 0`,
+`fee_amount = 0` and `confidence = 0`; the `reason` code is **not** part of the
+payload (it only gates insurance coverage eligibility). Pool sizes and the opening
+price are available from `get_archived_round(round_id)`.
 
 For dispute-enabled rounds, competitive settlement is staged before this
 terminal summary is emitted. The archive status additionally uses `3` =
 `Voided` when the permissionless refund path is selected.
+
+---
 
 ### `("round", "pending")`
 
@@ -270,9 +276,11 @@ commitments forfeit to the pot and **do** emit this loss event
 
 ---
 
-### `("round", "cancelled")`
+### `("round", "cancelled")` — legacy
 
-Emitted when an admin explicitly cancels an active round. All stakes are refunded.
+> **Legacy.** No longer emitted. Admin cancellation now emits `("round", "summary")` with `status = 1`. The table below documents the historical layout only.
+
+Previously emitted when an admin explicitly cancelled an active round. All stakes are refunded.
 
 | Position | Field       | Type   | Description                                             |
 |----------|-------------|--------|---------------------------------------------------------|
@@ -283,9 +291,11 @@ Emitted when an admin explicitly cancels an active round. All stakes are refunde
 
 ---
 
-### `("round", "fallback")`
+### `("round", "fallback")` — legacy
 
-Emitted when a round ends below the configured minimum-participants threshold.
+> **Legacy.** Superseded by `("round", "summary")` with `status = 2`.
+
+Previously emitted when a round ended below the configured minimum-participants threshold.
 All stakes are refunded; no competitive settlement occurs.
 
 | Position | Field               | Type  | Description                                         |
@@ -314,25 +324,6 @@ Applies the configured deterministic settlement policy (`OneSidedPolicy::Refund`
 
 ---
 
-### `("round", "summary")`
-
-Emitted when a round is resolved, cancelled, or refunded. Contains compact settlement data.
-
-| Position | Field               | Type   | Description                                                           |
-|----------|---------------------|--------|-----------------------------------------------------------------------|
-| 0        | `round_id`          | `u64`  | Round identifier                                                      |
-| 1        | `mode`              | `u32`  | Round mode: `0` = UpDown, `1` = Precision                             |
-| 2        | `price_start`       | `u128` | Opening price at round start (4 dec.)                                 |
-| 3        | `price_final`       | `u128` | Settlement price (or `0` for administrative cancellation) (4 dec.)    |
-| 4        | `participant_count` | `u32`  | Total unique user participants in the round                           |
-| 5        | `total_pot`         | `i128` | Total accumulated round pot (in stroops)                              |
-| 6        | `fee_amount`        | `i128` | Total protocol fees collected from the round pot (in stroops)         |
-| 7        | `status`            | `u32`  | Round status: `0` = Resolved, `1` = Cancelled, `2` = FallbackRefund   |
-| 8        | `fee_model`         | `u32`  | Fee incidence model: `0` = FeeOnPot, `1` = FeeOnWinnings (Issue #268) |
-
----
-
-
 ### `("claim", "winnings")`
 
 Emitted when a user successfully claims pending winnings.
@@ -341,6 +332,41 @@ Emitted when a user successfully claims pending winnings.
 |----------|-----------|-----------|-----------------------------------------|
 | 0        | `user`   | `Address` | User who claimed                        |
 | 1        | `amount` | `i128`    | Amount credited to balance (in stroops) |
+
+---
+
+### `("cashout", "early")`
+
+Emitted when a user exits an UpDown round early (PROTOCOL_SPEC I14).
+Not to be confused with `("oracle", "early")`, which concerns oracle rotation.
+
+| Position | Field      | Type      | Description                                                        |
+|----------|------------|-----------|--------------------------------------------------------------------|
+| 0        | `user`     | `Address` | User who cashed out                                                |
+| 1        | `round_id` | `u64`     | Monotonic `Round.round_id` (not `start_ledger`)                    |
+| 2        | `side`     | `u32`     | Side of the exited position: `0` = Up, `1` = Down                  |
+| 3        | `stake`    | `i128`    | Full stake removed from the side's pool, in stroops                |
+| 4        | `cashout`  | `i128`    | Amount credited to pending winnings: `stake - forfeit`, in stroops |
+| 5        | `forfeit`  | `i128`    | Penalty kept by the protocol: `floor(stake × penalty_bps / 10_000)`, in stroops |
+
+`cashout + forfeit == stake` always holds. `penalty_bps` is the value set by
+`set_early_cashout_bps`. `forfeit` can be `0` if the stake is too small for the
+penalty to round up to one stroop.
+
+**Emitted by**: `cash_out_early`. Only allowed in the Running phase
+(`bet_end_ledger <= ledger < end_ledger`) of an UpDown round.
+
+**Emission order** within the call (`("cashout","early")` is always last):
+
+1. `("ins", "fee_coll")`: only when `forfeit > 0` and the insurance split
+   routes a non-zero share to the fund.
+2. `("protocol", "fee_coll")`: only when `forfeit > 0`. `fee_amount` is the
+   ops share of the forfeit and `bps_active` echoes `penalty_bps`.
+3. `("payout", "outcome")` with `outcome_type = 2` (refund) and
+   `gross_payout = cashout`.
+4. `("cashout", "early")`.
+
+**Golden tests**: `tests::event_order_golden::golden_cashout_early_*`.
 
 ---
 
@@ -369,6 +395,21 @@ Emitted for every admin configuration mutation when a value is actually written,
 Example payload for a windows update: `(Windows, Windows(6, 12), Windows(10, 20))`.
 
 `ConfigChangeKind` values currently include `Windows`, `MaxStake`, `MaxUserRoundExposure`, `MaxPendingWinnings`, `OracleStaleThreshold`, `OracleMaxDeviationBps`, `ProtocolFeeBps`, `MinParticipants`, `MaxPrecisionParticipants`, `MintLimit`, `ArchiveRetention`, `CloseBufferLedgers`, and `OracleQuorum`.
+
+---
+
+### `("config", "sched")`, `("config", "applied")`, `("config", "cancel")` — Timelocked config lifecycle
+
+Emitted by the timelocked configuration flow (`schedule_*`, `apply_scheduled_changes`,
+`cancel_config_change`). All three carry the same two-field payload:
+
+| Position | Field    | Type               | Description                                                                                         |
+|----------|----------|--------------------|-----------------------------------------------------------------------------------------------------|
+| 0        | `kind`   | `ConfigChangeKind` | Configuration key affected                                                                          |
+| 1        | `ledger` | `u32`              | `sched`: activation ledger. `applied`: the activation ledger that was reached. `cancel`: ledger at which the pending change was cancelled |
+
+`apply_scheduled_changes` emits `("config", "updated")` (old/new value audit) first and then
+`("config", "applied")`. A rejected apply (timelock not elapsed) emits neither.
 
 ---
 
@@ -454,6 +495,61 @@ application.
 | 0        | `min_observations`     | `u32`  | Minimum observations per multi-feed payload (0 if cleared)|
 | 1        | `quorum_threshold`     | `u32`  | Minimum surviving observations for quorum (0 if cleared)  |
 | 2        | `outlier_threshold_bps`| `u32`  | Max deviation from median before outlier rejection        |
+
+---
+
+## `("oracle", "committee")` — Committee settlement summary (Issue #946)
+
+Emitted by `resolve_round_committee` after the stake-weighted median passed
+the stake quorum and the deviation guard, right before the round settles.
+
+| Position | Field               | Type   | Description                                               |
+|----------|---------------------|--------|-----------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Monotonic round id that settled                           |
+| 1        | `report_count`      | `u32`  | Reports in the payload                                    |
+| 2        | `participating`     | `i128` | Stake of the counted (active, de-duplicated) reports      |
+| 3        | `total_active`      | `i128` | Total stake of active committee members                   |
+| 4        | `median_price`      | `u128` | Stake-weighted median settlement price                    |
+
+---
+
+## `("oracle", "nocmte")` — Committee quorum failure (Issue #946)
+
+Emitted by `resolve_round_committee` when the reporting stake is below the
+committee quorum. The call then fails with `InsufficientOracleQuorum` (75), so
+the event is visible in simulation and diagnostics only; ledger state is
+unchanged and the round stays open (retry, or `cancel_round` to refund).
+
+| Position | Field               | Type   | Description                                               |
+|----------|---------------------|--------|-----------------------------------------------------------|
+| 0        | `round_id`          | `u64`  | Round that failed settlement                              |
+| 1        | `participating`     | `i128` | Stake of the counted reports                              |
+| 2        | `total_active`      | `i128` | Total stake of active committee members                   |
+| 3        | `quorum_bps`        | `u32`  | Committee quorum that was NOT met                         |
+
+---
+
+## Committee registry events (Issue #946)
+
+All are emitted by admin-only entrypoints. Topic 0 is `"cmte"`.
+
+| Topics | Data | Emitted by |
+|--------|------|------------|
+| `("cmte", "member")` | `(feeder: Address, stake: i128, active: bool)` | `set_committee_member` (insert or update) |
+| `("cmte", "removed")` | `(feeder: Address,)` | `remove_committee_member` |
+| `("cmte", "slash")` | `(feeder: Address, slashed: i128, remaining: i128, active: bool)` | `slash_committee_member` |
+| `("cmte", "quorum")` | `(quorum_bps: u32,)` | `set_committee_quorum_bps` |
+
+---
+
+## `("collat", "token")` — Real-token collateral enabled (Issue #947)
+
+Emitted once by `set_collateral_token` when the admin switches the contract
+from virtual balances to a SEP-41 token before the first round.
+
+| Position | Field   | Type      | Description                          |
+|----------|---------|-----------|--------------------------------------|
+| 0        | `token` | `Address` | SEP-41 token used as collateral      |
 
 ---
 
@@ -603,7 +699,11 @@ treasury stays flat.
 **Topics**: `("protocol", "fee_coll")`
 **Source contracts**: `VirtualTokenContract`
 **Emitted by**: `_record_winnings_indexed`, `_record_winnings_legacy`,
-`_resolve_precision_mode`, `_resolve_precision_legacy`.
+`_resolve_precision_mode`, `_resolve_precision_legacy`, and `cash_out_early`
+(for the early-exit forfeit; see [`("cashout", "early")`](#cashout-early)).
+When an insurance split is configured, `("ins", "fee_coll")` is emitted
+immediately before this event for the same fee (see
+[Insurance fund events](#insurance-fund-events-issue-367)).
 
 The conservation invariant
 `Σ payout_i + fee_amount == total_pot` holds for every emission. In the
@@ -794,6 +894,155 @@ Published by `approve_gov_proposal` / `execute_gov_proposal` right before they
 return `ProposalExpired`. Because the call fails, the host rolls the event
 back, so **it never reaches the ledger** today. Indexers should derive expiry
 from `expires_at_ledger` in `("gov", "proposed")` instead.
+
+---
+
+## Constitution amendment events (Issue #363)
+
+All constitution events use topic0 `"const"`. Lifecycle and error codes are
+described in [GOVERNANCE.md](../GOVERNANCE.md#constitution-amendments-issue-363).
+Failed calls emit nothing that reaches the ledger.
+
+### `("const", "estab")` — Constitution established
+
+| Position | Field                    | Type   | Description                                  |
+|----------|--------------------------|--------|----------------------------------------------|
+| 0        | `veto_window_ledgers`    | `u32`  | Veto window length; `0` = same ledger only   |
+| 1        | `timelock_ledgers`       | `u32`  | Delay after the veto window before activation |
+| 2        | `dual_approval_required` | `bool` | Stored flag (not yet enforced)               |
+
+**Emitted by**: `establish_constitution` (once per contract).
+
+### `("const", "amend")` — Amendment proposed
+
+| Position | Field                 | Type      | Description                                       |
+|----------|-----------------------|-----------|---------------------------------------------------|
+| 0        | `amendment_id`        | `u64`     | Monotonic id (starts at 1)                        |
+| 1        | `proposer`            | `Address` | Admin or approver                                 |
+| 2        | `parameter_name`      | `Symbol`  | Parameter the amendment targets                   |
+| 3        | `veto_deadline`       | `u32`     | Last ledger a veto is accepted (inclusive)        |
+| 4        | `activation_deadline` | `u32`     | Activation is allowed from `activation_deadline + 1` |
+
+The proposed `new_value` is not in the event; read it with `get_amendment`.
+
+**Emitted by**: `propose_amendment`.
+
+### `("const", "vetoed")` — Amendment vetoed
+
+| Position | Field          | Type      |
+|----------|----------------|-----------|
+| 0        | `amendment_id` | `u64`     |
+| 1        | `vetoer`       | `Address` |
+
+**Emitted by**: `veto_amendment`.
+
+### `("const", "actv")` — Amendment activated
+
+| Position | Field          | Type      | Description               |
+|----------|----------------|-----------|---------------------------|
+| 0        | `amendment_id` | `u64`     |                           |
+| 1        | `activator`    | `Address` |                           |
+| 2        | `ledger`       | `u32`     | Ledger of the activation  |
+
+**Emitted by**: `activate_amendment`.
+
+**Tests**: `tests::governance::test_amendment_*`, `test_constitution_*`.
+
+---
+
+## Insurance fund events (Issue #367)
+
+All insurance events use topic0 `"ins"`. Amounts are in stroops and basis
+points are out of `10_000`. Every `env.events().publish` in
+`contracts/src/insurance.rs` is listed here.
+
+| Topic                   | Emitted by                                                   | Changes fund balance |
+|-------------------------|--------------------------------------------------------------|----------------------|
+| `("ins", "split")`      | `set_insurance_split_bps`, governance `SetInsuranceSplitBps`  | no                   |
+| `("ins", "covcfg")`     | `set_insurance_coverage_bps`, governance `SetInsuranceCoverageBps` | no              |
+| `("ins", "evlist")`     | `set_insurance_eligible_events`                              | no                   |
+| `("ins", "fee_coll")`   | protocol fee collection (settlement and early cash-out)      | +                    |
+| `("ins", "coverage")`   | `cancel_round` with an eligible reason                       | −                    |
+| `("ins", "topup")`      | `top_up_insurance_fund`                                      | +                    |
+| `("ins", "withdraw")`   | `withdraw_insurance_fund`, governance `WithdrawInsuranceFund` | −                   |
+
+A monitor can rebuild the fund balance from `fee_coll`, `coverage`, `topup`
+and `withdraw` alone. Each of these carries the balance after the change as
+its last field.
+
+### `("ins", "split")` — Fee split changed
+
+| Position | Field     | Type  | Description                                  |
+|----------|-----------|-------|----------------------------------------------|
+| 0        | `old_bps` | `u32` | Previous share of protocol fees sent to the fund |
+| 1        | `new_bps` | `u32` | New share (max `5_000`)                      |
+
+### `("ins", "covcfg")` — Coverage ratio changed
+
+| Position | Field     | Type  | Description                                       |
+|----------|-----------|-------|---------------------------------------------------|
+| 0        | `old_bps` | `u32` | Previous coverage paid per refunded stake         |
+| 1        | `new_bps` | `u32` | New coverage (max `10_000`)                       |
+
+### `("ins", "evlist")` — Eligible cancel reasons replaced
+
+| Position | Field   | Type  | Description                                      |
+|----------|---------|-------|--------------------------------------------------|
+| 0        | `count` | `u32` | Number of entries in the new whitelist           |
+
+The payload is a one-element tuple holding the list length, not the list. Read
+the entries with `get_insurance_eligible_events`. Discriminants:
+`0` OracleOutage, `1` OracleDeviation, `2` FallbackRefund. They correspond to
+`cancel_round` reasons `1`, `2` and `3`.
+
+### `("ins", "fee_coll")` — Fee share credited to the fund
+
+| Position | Field              | Type   | Description                          |
+|----------|--------------------|--------|--------------------------------------|
+| 0        | `round_id`         | `u64`  | Round whose fee was split            |
+| 1        | `insurance_amount` | `i128` | `floor(fee × split_bps / 10_000)`     |
+| 2        | `new_fund_balance` | `i128` | Fund balance after the credit         |
+
+Emitted only when the split is non-zero and the share rounds up to at least
+one stroop. It is always immediately followed by `("protocol", "fee_coll")`
+for the same fee, whose `fee_amount` is the remaining ops share.
+
+### `("ins", "coverage")` — Coverage paid on an eligible cancel
+
+| Position | Field              | Type   | Description                                         |
+|----------|--------------------|--------|-----------------------------------------------------|
+| 0        | `round_id`         | `u64`  | Cancelled round                                     |
+| 1        | `distributed`      | `i128` | Amount taken from the fund, capped at its balance   |
+| 2        | `new_fund_balance` | `i128` | Fund balance after the payout                       |
+
+Emitted inside `cancel_round` when the reason is whitelisted, `coverage_bps > 0`
+and the fund is non-empty. `distributed` is shared across participants
+pro rata to stake and credited to pending winnings, on top of their refunds.
+
+### `("ins", "topup")` — Admin funded the pool
+
+| Position | Field              | Type      | Description                           |
+|----------|--------------------|-----------|---------------------------------------|
+| 0        | `admin`            | `Address` | Admin whose vXLM balance was debited  |
+| 1        | `amount`           | `i128`    | Amount added                          |
+| 2        | `new_fund_balance` | `i128`    | Fund balance after the top-up         |
+
+### `("ins", "withdraw")` — Fund withdrawn
+
+| Position | Field              | Type      | Description                            |
+|----------|--------------------|-----------|----------------------------------------|
+| 0        | `recipient`        | `Address` | Credited via pending winnings          |
+| 1        | `amount`           | `i128`    | Amount withdrawn                       |
+| 2        | `new_fund_balance` | `i128`    | Fund balance after the withdrawal      |
+
+There are two paths with the same payload. The direct path,
+`withdraw_insurance_fund`, is only available while no governance approver is
+set; otherwise it returns `GovUnauthorized`. The governance path
+(`WithdrawInsuranceFund`, action code `7`) is followed in the same call by
+`("gov", "executed")`.
+
+**Golden tests**: `tests::event_order_golden::golden_insurance_*`, plus
+`golden_cashout_early_down_with_insurance_split` for `fee_coll`.
 
 ---
 
