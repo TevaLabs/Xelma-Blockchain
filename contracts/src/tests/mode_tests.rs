@@ -2,6 +2,7 @@
 //! Tests for round mode flag and separate prediction storage.
 
 use super::config_helpers::{apply_max_stake, apply_max_user_exposure, apply_windows};
+use crate::common::MAX_PAGE_SIZE;
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
 use crate::errors::ContractError;
 use crate::types::{
@@ -1570,7 +1571,7 @@ fn test_precision_predictions_page_offset_past_end_is_empty() {
 }
 
 #[test]
-fn test_precision_predictions_page_zero_limit_is_empty() {
+fn test_precision_predictions_page_zero_limit_is_rejected() {
     let env = Env::default();
     let contract_id = env.register(VirtualTokenContract, ());
     let client = VirtualTokenContractClient::new(&env, &contract_id);
@@ -1585,8 +1586,8 @@ fn test_precision_predictions_page_zero_limit_is_empty() {
     client.create_round(&1_0000000, &Some(1));
     client.place_precision_prediction(&alice, &100_0000000, &2297);
 
-    let page = client.get_precision_predictions_page(&0, &0);
-    assert_eq!(page.len(), 0);
+    let result = client.try_get_precision_predictions_page(&0, &0);
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
 }
 
 #[test]
@@ -1691,7 +1692,7 @@ fn test_updown_positions_page_offset_past_end_is_empty() {
 }
 
 #[test]
-fn test_updown_positions_page_zero_limit_is_empty() {
+fn test_updown_positions_page_zero_limit_is_rejected() {
     let env = Env::default();
     let contract_id = env.register(VirtualTokenContract, ());
     let client = VirtualTokenContractClient::new(&env, &contract_id);
@@ -1706,8 +1707,8 @@ fn test_updown_positions_page_zero_limit_is_empty() {
     client.create_round(&1_0000000, &Some(0));
     client.place_bet(&alice, &100_0000000, &BetSide::Up);
 
-    let page = client.get_updown_positions_page(&0, &0);
-    assert_eq!(page.len(), 0);
+    let result = client.try_get_updown_positions_page(&0, &0);
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
 }
 
 #[test]
@@ -1726,7 +1727,7 @@ fn test_updown_positions_page_no_active_round_is_empty() {
 }
 
 #[test]
-fn test_precision_predictions_page_limit_is_capped_at_max_page_size() {
+fn test_precision_predictions_page_limit_over_max_is_rejected() {
     let env = Env::default();
     let contract_id = env.register(VirtualTokenContract, ());
     let client = VirtualTokenContractClient::new(&env, &contract_id);
@@ -1744,11 +1745,12 @@ fn test_precision_predictions_page_limit_is_capped_at_max_page_size() {
     client.place_precision_prediction(&alice, &100_0000000, &2297);
     client.place_precision_prediction(&bob, &150_0000000, &2500);
 
-    // Requesting an enormous limit must not panic or attempt to over-read;
-    // it should simply be capped and return at most the available entries
-    // (which here is fewer than MAX_PAGE_SIZE anyway, so this also proves
-    // the cap doesn't break normal small-round behavior).
-    let page = client.get_precision_predictions_page(&0, &1_000_000);
+    // Requests above MAX_PAGE_SIZE fail fast instead of being clamped.
+    let result = client.try_get_precision_predictions_page(&0, &1_000_000);
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
+
+    // Exactly MAX_PAGE_SIZE is accepted and returns the available entries.
+    let page = client.get_precision_predictions_page(&0, &MAX_PAGE_SIZE);
     assert_eq!(page.len(), 2);
 }
 

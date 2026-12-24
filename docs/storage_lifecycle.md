@@ -21,6 +21,7 @@ Keys that must survive indefinitely or persist across multiple rounds:
 - **`OracleHeartbeat`:** Heartbeat liveness record.
 - **`Balance(Address)` & `PendingWinnings(Address)`:** Financial balances.
 - **`UserStats(Address)`:** User performance history.
+- **`RoundStartLedger(start_ledger)`:** Oracle-binding uniqueness marker (`u32` ledger sequence → `u64` owning round id). Written once per round by `create_round` and retained permanently; see [PROTOCOL_SPEC I10-A](../PROTOCOL_SPEC.md#i10-a-start_ledger-uniquely-identifies-a-round).
 
 ### Short-Lived Storage (Persistent / Ephemeral Lifecycle)
 Keys created dynamically for a single round's duration:
@@ -31,6 +32,27 @@ Keys created dynamically for a single round's duration:
 
 > [!NOTE]
 > All short-lived position and commitment keys are explicitly deleted during `resolve_round` or `cancel_round` to reclaim storage rent and keep the ledger clean.
+
+### RoundStartLedger lifecycle (cancel / resolve)
+
+`RoundStartLedger(start_ledger)` is a permanent uniqueness claim, not a
+short-lived per-round key, even though it is written when a round is created.
+It is load-bearing for oracle payload binding under
+[PROTOCOL_SPEC I10-A](../PROTOCOL_SPEC.md#i10-a-start_ledger-uniquely-identifies-a-round).
+
+- **Creation:** `create_round` rejects an existing marker with
+  `RoundStartLedgerReused` (93), then writes `start_ledger → round_id`.
+- **Cancellation:** `cancel_round` does **not** delete the marker. A cancelled
+  round keeps its ledger sequence claimed, so a replacement round must be
+  created after the ledger advances.
+- **Resolution:** `resolve_round` does **not** delete the marker either; the
+  claim is retained permanently with no cleanup path.
+- **Relation to `ConsumedOracleNonce`:** `RoundStartLedger` is keyed by
+  `start_ledger` and prevents two rounds from sharing the payload-binding
+  identifier. `ConsumedOracleNonce(round_id, nonce)` is keyed by the monotonic
+  `round_id` and prevents a second payload for the same round at settlement.
+  Pruning `RoundStartLedger` would allow a same-ledger replacement round and
+  re-open the wrong-round settlement path described in I10-A.
 
 ---
 

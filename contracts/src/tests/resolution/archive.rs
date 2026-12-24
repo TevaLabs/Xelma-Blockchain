@@ -181,7 +181,10 @@ fn test_get_recent_archived_rounds_order_and_limit() {
         ));
     }
 
-    assert!(client.get_recent_archived_rounds(&0).is_empty());
+    assert_eq!(
+        client.try_get_recent_archived_rounds(&0),
+        Err(Ok(crate::errors::ContractError::PageSizeExceeded))
+    );
 
     let recent = client.get_recent_archived_rounds(&2);
     assert_eq!(recent.len(), 2);
@@ -225,8 +228,13 @@ fn test_archive_retention_prunes_oldest() {
         "newest archive must remain queryable"
     );
 
-    let recent = client.get_recent_archived_rounds(&200);
-    assert_eq!(recent.len(), 128);
+    // Over-limit requests are rejected rather than clamped.
+    assert_eq!(
+        client.try_get_recent_archived_rounds(&200),
+        Err(Ok(crate::errors::ContractError::PageSizeExceeded))
+    );
+    let recent = client.get_recent_archived_rounds(&100);
+    assert_eq!(recent.len(), 100);
 }
 
 #[test]
