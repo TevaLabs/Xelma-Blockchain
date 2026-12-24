@@ -10,15 +10,3 @@ request labels via `.github/workflows/changelog.yml`. Maintainers finalize the
 release section during the publish step (see `docs/RELEASE.md`).
 
 ## [Unreleased]
-
-### Added
-
-- (pending — run the changelog workflow to populate)
-
-### Fixed
-
-- (pending — run the changelog workflow to populate)
-
-### Security
-
-- (pending — run the changelog workflow to populate)

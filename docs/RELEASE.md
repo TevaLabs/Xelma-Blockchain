@@ -3,17 +3,12 @@
 This document describes how maintainers cut a release with consistent change
 notes. Automated changelog generation is provided by
 [`.github/workflows/changelog.yml`](../.github/workflows/changelog.yml) (Issue
-#191).
-
-## Prerequisites
-
-- Admin/maintainer access to the repository
-- [`gh`](https://cli.github.com/) authenticated locally (optional, for dry runs)
-- Contract and bindings CI green on `main`
+#1042).
 
 ## Label convention
 
-Merged pull requests are bucketed deterministically:
+Merged pull requests are bucketed deterministically using exact, case-insensitive
+label names:
 
 | Label(s) | Changelog section |
 | -------- | ----------------- |
@@ -22,8 +17,8 @@ Merged pull requests are bucketed deterministically:
 | `enhancement`, `feature`, `changelog:added` | **Added** |
 | (none / other) | **Added** (default) |
 
-Security-labeled PRs always appear under **Security**, even if they also carry
-other labels.
+Security labels take precedence when a PR also has labels from another bucket.
+Sections with no entries are omitted from the generated draft.
 
 ## Maintainer workflow
 
@@ -32,8 +27,8 @@ other labels.
 1. Open **Actions → Changelog → Run workflow**.
 2. Set **mode** to `preview`.
 3. Optionally set **version** (defaults to `Unreleased`).
-4. Download the `changelog-draft` artifact and review Added / Fixed / Security
-   sections.
+4. Download the `changelog-draft` artifact and review the sections that have
+   entries.
 
 Fix any mis-bucketed PRs by adjusting labels on the merged PR, then re-run
 preview until the draft looks correct.
@@ -43,9 +38,11 @@ preview until the draft looks correct.
 1. Run the workflow again with **mode** `publish` and **version** set (e.g.
    `0.2.0`).
 2. The workflow replaces the `[Unreleased]` block in [`CHANGELOG.md`](../CHANGELOG.md)
-   with a dated `## [version]` section and restores an empty `[Unreleased]`
-   stub.
-3. Verify the commit on `main`.
+   with a dated `## [version]` section and restores a clean `[Unreleased]`
+   heading.
+3. The workflow refuses to publish a version that already has a section, so
+   re-running a publish cannot duplicate a release entry.
+4. Verify the commit on `main`.
 
 ### 3. Tag and validate bindings (existing flow)
 
