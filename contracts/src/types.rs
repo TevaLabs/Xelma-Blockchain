@@ -222,6 +222,10 @@ pub enum DataKeyScoped {
     /// which is not unique on its own: a round can be cancelled and replaced
     /// within a single ledger. This marker lets settlement reject a payload whose
     /// `start_ledger` resolves to a different round than the active one.
+    ///
+    /// The marker is retained permanently: neither `cancel_round` nor
+    /// `resolve_round` removes it (see `PROTOCOL_SPEC.md` invariant I10-A and
+    /// `STORAGE_DESIGN.md`).
     RoundStartLedger(u32),
 }
 
