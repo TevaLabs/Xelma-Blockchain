@@ -469,10 +469,9 @@ pub fn get_season_leaderboard_by_wins(
     season_id: u32,
     offset: u32,
     limit: u32,
-) -> Vec<SeasonLeaderboardEntry> {
-    let limit = limit.min(MAX_PAGE_SIZE);
-    if limit == 0 {
-        return Vec::new(&env);
+) -> Result<Vec<SeasonLeaderboardEntry>, ContractError> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(ContractError::PageSizeExceeded);
     }
 
     if season_id == _current_season_id(&env) {
@@ -485,7 +484,7 @@ pub fn get_season_leaderboard_by_wins(
             .unwrap_or(Vec::new(&env));
         let total = list.len();
         if offset >= total {
-            return Vec::new(&env);
+            return Ok(Vec::new(&env));
         }
         let end = offset.saturating_add(limit).min(total);
         let mut result = Vec::new(&env);
@@ -499,12 +498,12 @@ pub fn get_season_leaderboard_by_wins(
                 });
             }
         }
-        return result;
+        return Ok(result);
     }
 
     match get_season_archive(env.clone(), season_id) {
-        None => Vec::new(&env),
-        Some(archive) => page_entries(&env, &archive.wins, offset, limit),
+        None => Ok(Vec::new(&env)),
+        Some(archive) => Ok(page_entries(&env, &archive.wins, offset, limit)),
     }
 }
 
@@ -515,10 +514,9 @@ pub fn get_season_leaderboard_by_streak(
     season_id: u32,
     offset: u32,
     limit: u32,
-) -> Vec<SeasonLeaderboardEntry> {
-    let limit = limit.min(MAX_PAGE_SIZE);
-    if limit == 0 {
-        return Vec::new(&env);
+) -> Result<Vec<SeasonLeaderboardEntry>, ContractError> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(ContractError::PageSizeExceeded);
     }
 
     if season_id == _current_season_id(&env) {
@@ -531,7 +529,7 @@ pub fn get_season_leaderboard_by_streak(
             .unwrap_or(Vec::new(&env));
         let total = list.len();
         if offset >= total {
-            return Vec::new(&env);
+            return Ok(Vec::new(&env));
         }
         let end = offset.saturating_add(limit).min(total);
         let mut result = Vec::new(&env);
@@ -545,12 +543,12 @@ pub fn get_season_leaderboard_by_streak(
                 });
             }
         }
-        return result;
+        return Ok(result);
     }
 
     match get_season_archive(env.clone(), season_id) {
-        None => Vec::new(&env),
-        Some(archive) => page_entries(&env, &archive.streak, offset, limit),
+        None => Ok(Vec::new(&env)),
+        Some(archive) => Ok(page_entries(&env, &archive.streak, offset, limit)),
     }
 }
 

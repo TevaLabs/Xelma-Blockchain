@@ -28,6 +28,9 @@ The exact numbers depend on the Soroban SDK version and host runtime. Regenerate
 | `place_bet` | _regenerate_ | _regenerate_ |
 | `resolve_round` | _regenerate_ | _regenerate_ |
 | `claim_winnings` | _regenerate_ | _regenerate_ |
+| `cash_out_early` | _regenerate_ | _regenerate_ |
+| `claim_many` (N=10) | _regenerate_ | _regenerate_ |
+| `claim_many` (N=50 cap) | _regenerate_ | _regenerate_ |
 | `get_updown_positions_page` | _regenerate_ | _regenerate_ |
 | `get_precision_predictions_page` | _regenerate_ | _regenerate_ |
 | `get_precision_predictions_cursor` | _regenerate_ | _regenerate_ |
@@ -62,9 +65,14 @@ paginated query functions enforce strict pagination limits:
 |---|---:|---|
 | `get_precision_predictions_cursor` | 100 | `PageSizeExceeded` (94) |
 | `get_updown_positions_cursor` | 100 | `PageSizeExceeded` (94) |
-| `get_leaderboard_by_wins` | 100 | `PageSizeExceeded` (94) |
-| `get_leaderboard_by_streak` | 100 | `PageSizeExceeded` (94) |
+| `get_leaderboard_by_wins` (cursor) | 100 | `PageSizeExceeded` (94) |
+| `get_leaderboard_by_streak` (cursor) | 100 | `PageSizeExceeded` (94) |
+| `get_precision_predictions_page` | 100 | `PageSizeExceeded` (94) |
+| `get_updown_positions_page` | 100 | `PageSizeExceeded` (94) |
 | `get_user_archive_history` | 100 | `PageSizeExceeded` (94) |
+| `get_recent_archived_rounds` | 100 | `PageSizeExceeded` (94) |
+| `get_season_leaderboard_by_wins` | 100 | `PageSizeExceeded` (94) |
+| `get_season_leaderboard_by_streak` | 100 | `PageSizeExceeded` (94) |
 
 **Key behaviors**:
 - Requests with `limit == 0` or `limit > 100` are rejected with error code 94.
@@ -80,10 +88,11 @@ Soroban's per-transaction budget. Rejecting over-limit requests prevents callers
 accidentally or maliciously requesting unbounded batches that could fail during
 settlement or cause timeouts.
 
-`contracts/src/tests/pagination_gas_guards.rs` exercises every cursor query at
-`0`, `MAX_PAGE_SIZE + 1`, and `u32::MAX` and asserts the exact
-`PageSizeExceeded` error. It also proves that `MAX_PAGE_SIZE` itself is
-accepted. Validation happens before any storage scan, so adversarial limits
+`contracts/src/tests/pagination_gas_guards.rs` exercises every paginated query
+(cursor, offset/limit, archive, and season leaderboard) at `0`,
+`MAX_PAGE_SIZE + 1`, and `u32::MAX` and asserts the exact `PageSizeExceeded`
+error. It also proves that `MAX_PAGE_SIZE` itself is accepted for every
+entrypoint. Validation happens before any storage scan, so adversarial limits
 have constant rejection cost rather than caller-controlled iteration cost.
 
 ## Updating a cost-benchmark ceiling

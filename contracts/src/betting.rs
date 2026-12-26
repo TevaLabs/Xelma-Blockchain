@@ -227,6 +227,8 @@ pub fn create_round(env: Env, start_price: u128, mode: Option<u32>) -> Result<()
     _extend_persistent_ttl(&env, &DataKeyCore::ActiveRound);
 
     // Claim this ledger sequence for this round, so no later round can reuse it.
+    // This uniqueness marker is intentionally never removed by cancel/resolve
+    // (see PROTOCOL_SPEC I10-A and STORAGE_DESIGN.md).
     let start_ledger_key = DataKeyScoped::RoundStartLedger(start_ledger);
     env.storage().persistent().set(&start_ledger_key, &round_id);
     _extend_persistent_ttl(&env, &start_ledger_key);

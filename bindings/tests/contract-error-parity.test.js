@@ -23,7 +23,7 @@ const docsCode = readIfFound(docsPath);
 
 // --- Rust: parse enum variants and their explicit codes ---
 const rustVariants = [];
-for (const line of errorsCode.split("\n")) {
+for (const line of errorsCode.split(/\r?\n/)) {
   const m = line.match(/^\s*(\w+)\s*=\s*(\d+),?\s*$/);
   if (m) {
     rustVariants.push({ name: m[1], code: parseInt(m[2], 10) });
@@ -48,7 +48,7 @@ const rustCodes = new Map(rustVariants.map(v => [v.code, v.name]));
 
 // --- Docs: parse the markdown registry table ---
 const docsCodes = new Map();
-for (const line of docsCode.split("\n")) {
+for (const line of docsCode.split(/\r?\n/)) {
   const match = line.match(/^\|\s*(\d+)\s*\|\s*`?(\w+)`?\s*\|/);
   if (match) {
     docsCodes.set(parseInt(match[1], 10), match[2]);
@@ -64,6 +64,32 @@ describe("Contract Error Parity", () => {
   it("maps AccessDenied to its stable contract code", () => {
     expect(rustCodes.get(79)).toBe("AccessDenied");
     expect(tsCodes.get(79)).toBe("AccessDenied");
+  });
+
+  it("covers dispute window errors in Rust, TypeScript, and docs", () => {
+    const disputeErrors = {
+      91: "DisputeWindowExpired",
+      92: "ClaimLocked",
+      93: "RoundStartLedgerReused",
+    };
+
+    for (const [codeStr, name] of Object.entries(disputeErrors)) {
+      const code = Number(codeStr);
+      expect(rustCodes.get(code), `Rust code ${code}`).toBe(name);
+      expect(tsCodes.get(code), `TypeScript code ${code}`).toBe(name);
+      expect(docsCodes.get(code), `Docs code ${code}`).toBe(name);
+    }
+  });
+
+  it("covers every public contract error code in all three sources", () => {
+    const byCode = ([left], [right]) => left - right;
+    const rustEntries = [...rustCodes.entries()].sort(byCode);
+    const tsEntries = [...tsCodes.entries()].sort(byCode);
+    const docsEntries = [...docsCodes.entries()].sort(byCode);
+
+    expect(rustEntries.length).toBeGreaterThan(0);
+    expect(tsEntries).toEqual(rustEntries);
+    expect(docsEntries).toEqual(rustEntries);
   });
 
   it("has no missing error codes in TS", () => {
