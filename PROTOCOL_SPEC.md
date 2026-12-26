@@ -360,6 +360,100 @@ Evidence:
 - TypeScript bindings are generated artifacts and must be kept in parity with
   the Rust contract for safe client use.
 
+## Error Codes
+
+Every `ContractError` variant in `contracts/src/errors.rs`, by its on-chain `u32` code. Numbers that are missing (4, 5, 17, 21, 26, …) were retired and are never returned. Changing a code is a breaking change and needs a `MIGRATION.md` entry.
+
+CI fails when this table drifts from `errors.rs` (`python3 scripts/check_spec_drift.py --error-codes`). Wallet-facing messages live in `docs/WALLET_ERROR_GUIDE.md`.
+
+<!-- error-codes:start -->
+| Code | Hex | Variant | Meaning |
+|---:|---|---|---|
+| 1 | `0x01` | `AlreadyInitialized` | Contract has already been initialized |
+| 2 | `0x02` | `AdminNotSet` | Admin address not set; call initialize first |
+| 3 | `0x03` | `OracleNotSet` | Oracle address not set; call initialize first |
+| 6 | `0x06` | `InvalidBetAmount` | Bet amount must be greater than zero |
+| 7 | `0x07` | `NoActiveRound` | No active round exists |
+| 8 | `0x08` | `RoundEnded` | Round has already ended |
+| 9 | `0x09` | `InsufficientBalance` | User has insufficient balance |
+| 10 | `0x0a` | `AlreadyBet` | User has already placed a bet in this round |
+| 11 | `0x0b` | `Overflow` | Arithmetic overflow occurred |
+| 12 | `0x0c` | `InvalidPrice` | Invalid price value |
+| 13 | `0x0d` | `InvalidDuration` | Invalid duration value |
+| 14 | `0x0e` | `InvalidMode` | Invalid round mode (must be 0 or 1) |
+| 15 | `0x0f` | `WrongModeForPrediction` | Wrong prediction type for the current round mode |
+| 16 | `0x10` | `RoundNotEnded` | Round has not reached end_ledger yet |
+| 18 | `0x12` | `StaleOracleData` | Oracle data is too old (stale) |
+| 19 | `0x13` | `InvalidOracleRound` | Oracle payload round_id does not match the active round |
+| 20 | `0x14` | `RoundAlreadyActive` | An active round already exists and cannot be overwritten |
+| 22 | `0x16` | `ContractPaused` | Contract is paused for emergency recovery |
+| 23 | `0x17` | `WindowOutOfRange` | One or more window values exceed configured maximum bounds |
+| 24 | `0x18` | `FutureOracleData` | Oracle payload timestamp is in the future |
+| 25 | `0x19` | `PayoutOverflow` | Arithmetic overflow in payout accumulation; no funds moved |
+| 27 | `0x1b` | `RoundNotCancellable` | Round cannot be cancelled (no active round or already resolved) |
+| 28 | `0x1c` | `StakeExceedsMax` | Bet amount exceeds the configured maximum stake |
+| 29 | `0x1d` | `ExposureCapExceeded` | User's cumulative exposure in this round exceeds the configured cap |
+| 30 | `0x1e` | `PendingWinningsCapExceeded` | Pending winnings accumulation would exceed the configured cap |
+| 31 | `0x1f` | `InvalidStartPrice` | Start price is outside the allowed range |
+| 33 | `0x21` | `OracleNonceReused` | Oracle payload nonce was already consumed for this round (replay) |
+| 35 | `0x23` | `InvalidMinParticipants` | Minimum participants value is out of the valid range |
+| 38 | `0x26` | `InvalidPrecisionCap` | Precision participant cap is out of the valid range |
+| 39 | `0x27` | `PrecisionCapExceeded` | Precision round has reached the configured participant cap |
+| 41 | `0x29` | `OracleDeviationExceeded` | Oracle final price deviates beyond the configured threshold |
+| 42 | `0x2a` | `UnsupportedSchemaVersion` | Stored schema version is unknown or unsupported by this contract build |
+| 44 | `0x2c` | `MigrationActiveRound` | Migration cannot run while a round is active |
+| 45 | `0x2d` | `CommitmentNotFound` | Commitment for the precision prediction was not found |
+| 46 | `0x2e` | `AlreadyRevealed` | Precision prediction has already been revealed |
+| 47 | `0x2f` | `InvalidRevealWindow` | Reveal attempted outside the valid reveal window |
+| 48 | `0x30` | `HashMismatch` | Revealed prediction hash does not match the committed hash |
+| 49 | `0x31` | `OracleNetworkMismatch` | Oracle payload was signed for a different network |
+| 51 | `0x33` | `InvalidProtocolFeeBps` | Protocol fee basis points are out of the valid range |
+| 53 | `0x35` | `MintLimitExceeded` | Mint would exceed the configured mint limit |
+| 54 | `0x36` | `NoPendingRotation` | No oracle rotation is pending |
+| 55 | `0x37` | `RotationDelayNotElapsed` | Oracle rotation delay has not elapsed yet (must wait MIN_ROTATION_DELAY_SECONDS) |
+| 62 | `0x3e` | `InvalidArchiveRetention` | Invalid archive retention limit |
+| 63 | `0x3f` | `InvalidCommitment` | Commitment hash is malformed (e.g. all-zero placeholder) |
+| 64 | `0x40` | `InvalidSalt` | Reveal salt fails minimum entropy rules |
+| 65 | `0x41` | `NoRoundTemplate` | No round template configured |
+| 66 | `0x42` | `OracleTimestampOutsideWindow` | Oracle payload timestamp is outside the round-relative economic window |
+| 67 | `0x43` | `EpochBudgetExceeded` | Epoch mint budget has been fully consumed |
+| 68 | `0x44` | `OracleNotLive` | Oracle heartbeat is not live and strict mode blocks settlement |
+| 69 | `0x45` | `InvalidPayoutPolicy` | Invalid precision payout policy |
+| 70 | `0x46` | `BelowMinBet` | Stake is below the configured minimum bet (dust protection) |
+| 71 | `0x47` | `InsufficientOracleQuorum` | Multi-feed: fewer observations survived outlier rejection than the quorum threshold |
+| 72 | `0x48` | `TooFewObservations` | Multi-feed: payload has fewer observations than the configured minimum |
+| 73 | `0x49` | `OracleOutlierRejected` | Multi-feed: outliers would dominate the result, so no quorum can form |
+| 74 | `0x4a` | `DuplicateOracleSource` | Multi-feed payload contains duplicate source identifiers |
+| 75 | `0x4b` | `InvalidObservationOrder` | Multi-feed observations are unsorted or sources are out of range |
+| 76 | `0x4c` | `UnsupportedDataKeyForTtlTouch` | Requested data key is not allowed for batch TTL touch |
+| 77 | `0x4d` | `PendingWinningsNotFound` | Pending winnings entry does not exist or expiry is not configured |
+| 78 | `0x4e` | `ExpiryNotConfigured` | Pending winnings expiry is not configured (value is 0) |
+| 79 | `0x4f` | `AccessDenied` | Participant is blocked by the active allowlist or denylist policy |
+| 80 | `0x50` | `ProposalNotFound` | Governance proposal does not exist |
+| 81 | `0x51` | `ProposalExpired` | Governance proposal is past its execution deadline |
+| 82 | `0x52` | `GovInvalidState` | Governance proposal cannot transition from its current state |
+| 83 | `0x53` | `GovUnauthorized` | Caller is not authorized by the configured governance policy |
+| 84 | `0x54` | `IllegalPhaseTransition` | Requested action is not valid in the round's current lifecycle phase |
+| 85 | `0x55` | `OracleHeartbeatUnhealthy` | Oracle heartbeat failed the configured freshness or health policy |
+| 86 | `0x56` | `PendingWinningsNotExpired` | Pending winnings entry exists but has not reached the expiry threshold |
+| 87 | `0x57` | `ClaimBatchTooLarge` | claim_many batch size exceeds MAX_CLAIM_BATCH_SIZE |
+| 88 | `0x58` | `DuplicateClaimAddress` | claim_many batch contains the same address more than once |
+| 91 | `0x5b` | `DisputeWindowExpired` | Dispute window for void_round has expired, or dispute windows are not configured |
+| 92 | `0x5c` | `ClaimLocked` | finalize_round was called before the dispute window elapsed |
+| 93 | `0x5d` | `RoundStartLedgerReused` | Current ledger sequence already backed another round's start_ledger; retry once the ledger advances |
+| 94 | `0x5e` | `PageSizeExceeded` | Pagination limit exceeds MAX_PAGE_SIZE |
+| 95 | `0x5f` | `EarlyCashoutDisabled` | Early cash-out is disabled or penalty rate is unset |
+| 96 | `0x60` | `PositionNotFound` | User has no active position in the round to cash out |
+| 97 | `0x61` | `InvalidPhaseForCashout` | Early cash-out is only permitted during the running phase |
+| 98 | `0x62` | `WrongModeForCashout` | Early cash-out is only supported for UpDown rounds |
+| 99 | `0x63` | `InsuranceInvalidSplit` | Proposed insurance payout split does not sum to the covered balance |
+| 100 | `0x64` | `InsuranceInsufficientFund` | Insurance backstop fund has insufficient balance to cover the claim |
+| 101 | `0x65` | `InvalidAmount` | Supplied token amount is invalid for the requested operation |
+| 102 | `0x66` | `BettingClosed` | Close-buffer window has frozen; betting is closed early but the round has not ended |
+| 103 | `0x67` | `CollateralTransferFailed` | Token transfer for a bet, claim or fee withdrawal was rejected (e.g. insufficient token balance or missing approval) |
+| 104 | `0x68` | `CollateralModeLocked` | Collateral token is already configured or rounds already exist |
+<!-- error-codes:end -->
+
 ## Upgrade and Compatibility Guarantees
 
 - Backward-compatible documentation and additive events do not require a

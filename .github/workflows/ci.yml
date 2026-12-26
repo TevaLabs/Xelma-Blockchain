@@ -400,6 +400,24 @@ jobs:
       - name: Check Rust <> TypeScript <> docs error enum parity
         run: node bindings/src/parity.js
 
+  spec-error-drift:
+    name: Spec Error Code Drift (PROTOCOL_SPEC <> errors.rs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test the drift checker
+        run: python3 -m unittest scripts/test_check_spec_drift.py -v
+
+      - name: Check PROTOCOL_SPEC.md error code table against errors.rs
+        run: python3 scripts/check_spec_drift.py --error-codes
+
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest
