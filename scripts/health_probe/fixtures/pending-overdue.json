@@ -1,0 +1,15 @@
+{
+  "paused": false,
+  "oracle_live": true,
+  "oracle_status": 0,
+  "has_active_round": false,
+  "active_round_phase": 0,
+  "schema_version": 3,
+  "ledger_sequence": 20100,
+  "ledger_timestamp": 1750000000,
+  "status_code": 8,
+  "dispute_ledgers": 50,
+  "pending_outcome": true,
+  "pending_outcome_deadline": 20040,
+  "finalize_overdue": true
+}

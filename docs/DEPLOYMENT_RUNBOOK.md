@@ -35,6 +35,10 @@ The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.
 - [ ] Confirm the deployed artifact hash/SHA256 checksum matches the reviewed build.
 - [ ] Run the release checklist script: `python3 scripts/check_release_checklist.py --network mainnet --strict`.
 - [ ] Review the pending config changes and ensure the timelock is acceptable.
+- [ ] If a fee setting changes, confirm which kind it is: the fee **rate**
+      (`set_protocol_fee_bps`) is timelocked, but the fee **incidence**
+      (`set_fee_model`) is **immediate** and applies to any round that has not
+      settled yet. See [§8](#8-operator-warning-fee-incidence-is-not-timelocked).
 - [ ] Confirm an operator can access the pause/rollback path before deployment starts.
 
 ## 2. Staged rollout expectations
@@ -125,7 +129,34 @@ entrypoints, is in
 
 ---
 
-## 8. Post-deployment
+## 8. Operator warning: fee incidence is NOT timelocked
+
+The two fee knobs behave differently. This is intentional and unchanged, but it
+is easy to get wrong during an incident.
+
+| Entrypoint | Timelock | Effective |
+|---|---|---|
+| `schedule_protocol_fee_bps` (aliased by `set_protocol_fee_bps`) | **yes**, `CONFIG_TIMELOCK_LEDGERS` | after `apply_scheduled_changes(ProtocolFeeBps)` |
+| `set_fee_model` | **no** | immediately, at the next settlement |
+
+What this means in practice:
+
+* Changing the fee **rate** is safe to schedule. It waits for the timelock, and
+  `get_pending_config_change(ProtocolFeeBps)` shows it is pending.
+* Changing the fee **incidence** takes effect at once. If a round is betting,
+  running, or already staged in its dispute window, that round is paid under the
+  new model. There is no pending entry to review.
+* **Do not** call `set_fee_model` during a live round or a staged dispute unless
+  you intend to change that round's payouts. Prefer to change incidence between
+  rounds.
+* Document any incidence change in the incident timeline: it cannot be caught
+  by the timelock review step.
+
+Reference: [FEE_MODEL.md § Operator warning](FEE_MODEL.md#️-operator-warning-the-two-knobs-have-different-safety).
+
+---
+
+## 9. Post-deployment
 
 - [ ] Confirm the admin and oracle addresses match the intended identities.
 - [ ] Verify the deployed artifact hash and network ID.

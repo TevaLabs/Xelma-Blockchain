@@ -65,6 +65,51 @@ To tighten the guardrail toward true regression detection:
 | season reset            | _record_     | _record_     | _date/sha_  |
 | leaderboard read        | _record_     | _record_     | _date/sha_  |
 
+## Storage budget for `resolve_round` (Issue #859)
+
+`resolve_round` is the only path whose storage cost grows with the number of
+participants, so it carries a separate, documented budget. The guard test is
+`bench_resolve_round_storage_budget` in
+[`src/tests/storage_benchmarks.rs`](src/tests/storage_benchmarks.rs).
+
+### Budget
+
+| Item | Budget |
+| ---- | ------ |
+| CPU instructions | ≤ `100,000,000` (one transaction) |
+| Memory | ≤ `104,857,600` bytes (100 MiB) |
+| Persistent entries per participant | ≤ `6` |
+| Fixed persistent entries | ≤ `6` |
+| Tested round size | `20` participants |
+
+Total entry ceiling: `6N + 6` (126 entries at `N = 20`).
+
+Per participant, `resolve_round` deletes the indexed `Position(round_id, user)`
+key and writes the `UserArchivedRoundIds(user)` entry, the user's round outcome,
+and (for winners) pending winnings plus leaderboard/user-stats bookkeeping. The
+fixed entries are the participants list, the active-round pointer, the legacy
+`Positions` map, one `ArchivedRound` summary, the recent-round id list, and the
+protocol-fee treasury.
+
+### Invariants the test enforces
+
+1. Host CPU and memory stay under the per-transaction budget.
+2. Every per-user position key is deleted — no key survives settlement.
+3. Exactly one archive summary is written, with `participant_count == N`.
+4. Each participant gets exactly one entry in their archive index.
+5. `RoundParticipants`, `ActiveRound` and the legacy `Positions` map are cleared.
+
+Rounds larger than the tested size are a known, separate limit: the 60-
+participant case in `bench_large_round_resolves_correctly` is `#[ignore]`d
+because it already exceeds the host budget on `main`. That regression is tracked
+on its own and is **not** covered by this budget.
+
+Run just this guard locally:
+
+```bash
+cargo test --package xelma-contract bench_resolve_round_storage_budget -- --nocapture
+```
+
 The three leaderboard rows are generated at the hard cap of 100 entries by
 `bench_cost_leaderboard_update_at_limit`, `bench_cost_season_reset_at_limit`,
 and `bench_cost_leaderboard_full_page_read_at_limit`. Their companion guard

@@ -627,10 +627,12 @@ pub enum RoundArchiveStatus {
 /// | 5    | MULTIPLE_ISSUES | critical | Two or more issues detected simultaneously|
 /// | 6    | CLAIMS_ONLY     | warning  | `RuntimeMode::ClaimsOnly`                 |
 /// | 7    | ACCESS_RESTRICTED | info   | Allowlist mode on; otherwise healthy      |
+/// | 8    | AWAITING_FINALIZE | warning | Staged dispute outcome not finalized yet  |
 ///
-/// Precedence: PAUSED > MULTIPLE_ISSUES > CLAIMS_ONLY > ORACLE_STALE >
-/// ROUND_STALE > NO_ACTIVE_ROUND > ACCESS_RESTRICTED > HEALTHY. ClaimsOnly,
-/// stale oracle and stale round each count as one issue.
+/// Precedence: PAUSED > MULTIPLE_ISSUES > CLAIMS_ONLY > AWAITING_FINALIZE >
+/// ORACLE_STALE > ROUND_STALE > NO_ACTIVE_ROUND > ACCESS_RESTRICTED > HEALTHY.
+/// ClaimsOnly, stale oracle, stale round and a staged dispute outcome each
+/// count as one issue.
 ///
 /// ## Phase codes (`active_round_phase`)
 ///
@@ -671,6 +673,20 @@ pub struct ProtocolHealthStatus {
     pub ledger_timestamp: u64,
     /// Composite status code (see mapping table above)
     pub status_code: u32,
+    /// Configured dispute-window length in ledgers (`0` = no dispute window,
+    /// settlement is immediate)
+    pub dispute_ledgers: u32,
+    /// `true` when a resolved round is staged in `PendingDisputes` and is
+    /// waiting for `finalize_round` (or `void_round`). Claims stay locked
+    /// (`ClaimLocked`) until it is finalized.
+    pub pending_outcome: bool,
+    /// Ledger at which `finalize_round` becomes callable. `0` when
+    /// `pending_outcome` is `false`.
+    pub pending_outcome_deadline: u32,
+    /// `true` when `pending_outcome` is `true` and the current ledger is at or
+    /// past `pending_outcome_deadline` — i.e. finalization is overdue and
+    /// `finalize_round` should be called now.
+    pub finalize_overdue: bool,
 }
 
 /// Compact historical round summary persisted after resolve or cancel.

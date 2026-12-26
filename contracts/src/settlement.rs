@@ -33,7 +33,7 @@ use crate::types::{
 };
 use alloc::vec::Vec as StdVec;
 use soroban_sdk::xdr::ToXdr;
-use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, Map, Vec};
+use soroban_sdk::{symbol_short, Address, Bytes, BytesN, Env, Map, Symbol, Vec};
 
 /// Clears only storage owned by the terminal round. A newer active round may
 /// already exist while an older result is inside its dispute window, so this
@@ -1448,6 +1448,16 @@ fn _settle_round_with_price(
             },
         );
 
+        // Index the staged dispute so `get_protocol_health` can surface it
+        // without scanning all round ids (Issue #975).
+        let dispute_index_key = Symbol::new(env, "PendingDisputeRound");
+        env.storage()
+            .persistent()
+            .set(&dispute_index_key, &round_id);
+        env.storage()
+            .persistent()
+            .extend_ttl(&dispute_index_key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
+
         env.storage().persistent().remove(&DataKeyCore::ActiveRound);
         #[allow(deprecated)]
         env.events().publish(
@@ -1567,6 +1577,19 @@ fn _complete_settlement(
 
 // ─── Internal helpers ────────────────────────────────────────────────────────
 
+/// Read-only summary of the staged dispute outcome, if one exists.
+///
+/// Returns `(round_id, deadline_ledger)`. Used by `get_protocol_health` to
+/// surface rounds that are resolved but still awaiting `finalize_round`
+/// (Issue #975). Returns `None` when no outcome is staged or the stored
+/// index is stale.
+pub fn get_pending_dispute_summary(env: &Env) -> Option<(u64, u32)> {
+    let index_key = Symbol::new(env, "PendingDisputeRound");
+    let round_id: u64 = env.storage().persistent().get(&index_key)?;
+    let pending = read_pending_outcome(env, round_id)?;
+    Some((round_id, pending.deadline_ledger))
+}
+
 /// Permissionlessly voids a resolved round while its dispute window is open.
 /// Payouts and fees remain deferred, so each participant receives exactly the
 /// stake recorded for this round. All storage effects (pending refunds, archive,
@@ -1663,6 +1686,9 @@ pub fn void_round(env: Env, round_id: u64) -> Result<(), ContractError> {
     );
     _clear_dispute_round_storage(&env, round_id, &participants);
     remove_pending_outcome(&env, round_id);
+    env.storage()
+        .persistent()
+        .remove(&Symbol::new(&env, "PendingDisputeRound"));
 
     #[allow(deprecated)]
     env.events().publish(
@@ -1690,6 +1716,9 @@ pub fn finalize_round(env: Env, round_id: u64) -> Result<(), ContractError> {
         pending.confidence,
     )?;
     remove_pending_outcome(&env, round_id);
+    env.storage()
+        .persistent()
+        .remove(&Symbol::new(&env, "PendingDisputeRound"));
 
     #[allow(deprecated)]
     env.events().publish(

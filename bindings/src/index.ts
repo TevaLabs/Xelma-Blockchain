@@ -816,6 +816,22 @@ schema_version: u32;
  * Composite status code (see mapping table above)
  */
 status_code: u32;
+  /**
+ * Configured dispute window in ledgers; `0` means immediate settlement.
+ */
+  dispute_ledgers: u32;
+  /**
+ * A resolved round is staged and awaits `finalize_round`. Claims stay locked.
+ */
+  pending_outcome: boolean;
+  /**
+ * Ledger at which `finalize_round` becomes callable; `0` when no outcome is staged.
+ */
+  pending_outcome_deadline: u32;
+  /**
+ * `true` when a staged outcome is past its deadline — finalize is overdue.
+ */
+  finalize_overdue: boolean;
 }
 
 
