@@ -27,7 +27,8 @@ active". The word *paused* means exactly one thing everywhere:
 | `2` `FullyPaused`    | no            | `true`        | `Paused` (1)            | `true`          | `1` `PAUSED`            | ❌                   | ❌     | ❌              | ❌ ³         |
 | `2` `FullyPaused`    | yes           | `true`        | `Paused` (1)            | `true`          | `1` `PAUSED`            | ❌                   | ❌     | ❌              | ❌ ³         |
 
-¹ Assuming a live oracle and a round that is not past `end_ledger`; see
+¹ Assuming a live oracle, a round that is not past `end_ledger`, and no staged
+dispute outcome (which reports `8` `AWAITING_FINALIZE`); see
 [Status precedence](#status-precedence) for how degradations combine.
 ² No round to act on (`NoActiveRound`), not a policy block. Other round-mutation entrypoints such as `mint_initial` pass the gate in every `Normal` row and are blocked in the other modes.
 ³ `set_runtime_mode` / `pause_contract` / `unpause_contract` stay callable so the admin can leave the paused state.
@@ -195,9 +196,30 @@ Returns a composite snapshot of overall protocol health, designed for operator m
 | `5`   | `MULTIPLE_ISSUES`   | CRIT     | Two or more degradation conditions detected simultaneously.               |
 | `6`   | `CLAIMS_ONLY`       | WARN     | Protocol in `ClaimsOnly` runtime mode; round mutations blocked.           |
 | `7`   | `ACCESS_RESTRICTED` | INFO     | Allowlist access control is enabled; everything else is healthy.          |
+| `8`   | `AWAITING_FINALIZE` | WARN     | A resolved round is staged in its dispute window and awaits `finalize_round`; claims stay locked until it is finalized. |
 
 `health.paused` is `true` **only** in `FullyPaused` (identical to `is_paused()`).
 `ClaimsOnly` is never reported through `paused`; read `status_code == 6`.
+
+### Staged dispute fields (Issue #975)
+
+`get_protocol_health()` also reports whether a result is parked in the dispute
+window after `resolve_round`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dispute_ledgers` | `u32` | Configured dispute window in ledgers. `0` means settlement is immediate. |
+| `pending_outcome` | `bool` | `true` when a resolved round is staged in `PendingDisputes` and waits for `finalize_round` (or `void_round`). |
+| `pending_outcome_deadline` | `u32` | Ledger at which `finalize_round` becomes callable. `0` when nothing is staged. |
+| `finalize_overdue` | `bool` | `true` when a staged outcome is at or past its deadline — finalize is overdue. |
+
+A staged outcome means claims are locked (`ClaimLocked`) even though no round is
+active. That is why it reports `8` rather than `4` (`NO_ACTIVE_ROUND`).
+Finalize with:
+
+```bash
+stellar contract invoke --id <CONTRACT_ID> --source <ANY> --network <NETWORK> -- finalize_round --round_id <ROUND_ID>
+```
 
 ### Status precedence
 
@@ -206,16 +228,19 @@ The first matching row wins:
 | Order | Condition                                              | `status_code`            |
 |:-----:|--------------------------------------------------------|--------------------------|
 | 1     | `RuntimeMode::FullyPaused`                             | `1` `PAUSED`             |
-| 2     | Two or more of: ClaimsOnly mode, oracle not live, round past `end_ledger` | `5` `MULTIPLE_ISSUES` |
+| 2     | Two or more of: ClaimsOnly mode, oracle not live, round past `end_ledger`, staged dispute outcome | `5` `MULTIPLE_ISSUES` |
 | 3     | `RuntimeMode::ClaimsOnly`                              | `6` `CLAIMS_ONLY`        |
-| 4     | Oracle heartbeat stale / offline / missing             | `2` `ORACLE_STALE`       |
-| 5     | Active round past `end_ledger`                         | `3` `ROUND_STALE`        |
-| 6     | No active round                                        | `4` `NO_ACTIVE_ROUND`    |
-| 7     | Allowlist access control enabled                       | `7` `ACCESS_RESTRICTED`  |
-| 8     | Otherwise                                              | `0` `HEALTHY`            |
+| 4     | A staged dispute outcome awaits `finalize_round`        | `8` `AWAITING_FINALIZE`  |
+| 5     | Oracle heartbeat stale / offline / missing             | `2` `ORACLE_STALE`       |
+| 6     | Active round past `end_ledger`                         | `3` `ROUND_STALE`        |
+| 7     | No active round                                        | `4` `NO_ACTIVE_ROUND`    |
+| 8     | Allowlist access control enabled                       | `7` `ACCESS_RESTRICTED`  |
+| 9     | Otherwise                                              | `0` `HEALTHY`            |
 
 A `ClaimsOnly` incident therefore never hides a stale oracle or stale round: the
-combination escalates to `MULTIPLE_ISSUES`.
+combination escalates to `MULTIPLE_ISSUES`. A staged dispute outcome counts as
+one issue, so it escalates too — and it is never masked by `NO_ACTIVE_ROUND`,
+which is why it sits above it.
 
 ---
 

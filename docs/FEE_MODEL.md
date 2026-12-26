@@ -34,6 +34,36 @@ and yields zero under both models.
 
 `MAX_PROTOCOL_FEE_BPS = 1000` (10%).
 
+### ⚠️ Operator warning: the two knobs have different safety
+
+`set_fee_model` and `set_protocol_fee_bps` are **not** symmetric, and the
+difference matters mid-round.
+
+| Knob | Timelocked? | When it takes effect |
+|---|---|---|
+| `set_protocol_fee_bps` | **yes** (`CONFIG_TIMELOCK_LEDGERS`) | only after `apply_scheduled_changes(ProtocolFeeBps)` at `activation_ledger` |
+| `set_fee_model` | **no** | immediately, on the next settlement — including one already in flight |
+
+Consequences for keepers and operators:
+
+- A fee **rate** change cannot surprise a round: it waits for the timelock, and
+  the pending change is visible through
+  `get_pending_config_change(ConfigChangeKind::ProtocolFeeBps)` before it lands.
+- A fee **incidence** change has **no** waiting period and **no** pending entry.
+  Calling `set_fee_model` while a round is open (or already inside its dispute
+  window, before `finalize_round`) changes the fee that round will charge.
+- Do not change incidence while a round is live unless that is exactly the
+  intent. Wait for the round to settle, or accept that participants will be
+  paid under the new model.
+- Reverting is also immediate, so a mistaken flip can be undone at once — but a
+  round that settled in between keeps the model that was active at settlement.
+
+The asymmetry is covered by
+`tests::fee_model::fee_model_flip_mid_round_is_immediate_while_fee_bps_is_timelocked`,
+which flips the model mid-round, schedules a rate change at the same time, and
+asserts the settlement uses the new model and the old rate. There is no silent
+behaviour change: `set_fee_model` was never timelocked.
+
 ---
 
 ## Incidence by round mode

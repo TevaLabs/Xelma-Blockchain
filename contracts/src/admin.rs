@@ -816,6 +816,19 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         }
     };
 
+    // Staged dispute outcome (Issue #975): when `resolve_round` runs with
+    // `dispute_ledgers > 0` the settlement is parked in `PendingDisputes` until
+    // anyone calls `finalize_round` (or `void_round` while the window is open).
+    // Claims stay locked (`ClaimLocked`) meanwhile, so an idle protocol with a
+    // staged outcome must not be reported as healthy.
+    let dispute_ledgers = crate::config::get_dispute_ledgers(&env);
+    let (pending_outcome, pending_outcome_deadline) =
+        match crate::settlement::get_pending_dispute_summary(&env) {
+            Some((_round_id, deadline_ledger)) => (true, deadline_ledger),
+            None => (false, 0u32),
+        };
+    let finalize_overdue = pending_outcome && ledger_sequence >= pending_outcome_deadline;
+
     let schema_version = _schema_version(&env).unwrap_or(1);
     let mode = _current_mode(&env);
     let is_claims_only = mode == RuntimeMode::ClaimsOnly;
@@ -837,6 +850,9 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
     if has_active_round && active_round_phase == 3 {
         issues += 1;
     }
+    if pending_outcome {
+        issues += 1;
+    }
 
     let status_code = if paused {
         1u32 // PAUSED
@@ -844,6 +860,8 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         5u32 // MULTIPLE_ISSUES
     } else if is_claims_only {
         6u32 // CLAIMS_ONLY
+    } else if pending_outcome {
+        8u32 // AWAITING_FINALIZE
     } else if !oracle_live {
         2u32 // ORACLE_STALE
     } else if has_active_round && active_round_phase == 3 {
@@ -866,6 +884,10 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         ledger_sequence,
         ledger_timestamp,
         status_code,
+        dispute_ledgers,
+        pending_outcome,
+        pending_outcome_deadline,
+        finalize_overdue,
     }
 }
 

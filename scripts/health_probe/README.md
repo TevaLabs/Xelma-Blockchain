@@ -29,6 +29,7 @@
 | `--network`, `-n`     | no       | `local`              | Soroban network to query             |
 | `--source`, `-s`      | no       | auto-generated       | Identity alias for the source account|
 | `--json`, `-j`        | no       | `false`              | Output machine-readable JSON         |
+| `--fixture`, `-f`     | no       | —                    | Read a captured health JSON file instead of querying the chain |
 | `--help`, `-h`        | no       | —                    | Print usage help                     |
 
 Environment variables: `NETWORK`, `SOURCE_ID` (overridden by CLI flags).
@@ -39,12 +40,49 @@ Environment variables: `NETWORK`, `SOURCE_ID` (overridden by CLI flags).
 |------|----------|--------------------|------------------------------------------------------|
 | 0    | OK       | 0 (HEALTHY)        | All subsystems nominal — oracle live, not paused.    |
 | 0    | OK       | 4 (NO_ACTIVE_ROUND)| No active round; oracle is live. Idle is healthy.    |
+| 0    | OK       | 7 (ACCESS_RESTRICTED)| Allowlist mode on; otherwise healthy.               |
 | 1    | WARN     | 2 (ORACLE_STALE)   | Oracle heartbeat is stale or offline.                |
 | 1    | WARN     | 3 (ROUND_STALE)    | Round past end-ledger but unresolved.                |
 | 1    | WARN     | 6 (CLAIMS_ONLY)    | Protocol in ClaimsOnly mode (emergency restriction).  |
+| 1    | WARN     | 8 (AWAITING_FINALIZE)| A resolved round is staged in its dispute window and waits for `finalize_round`. Claims are locked. |
 | 2    | CRIT     | 1 (PAUSED)         | Contract is emergency-paused.                        |
 | 2    | CRIT     | 5 (MULTIPLE_ISSUES)| Two or more issues detected simultaneously.          |
 | 3    | UNKNOWN  | —                  | CLI missing, contract unreachable, or parse failure. |
+
+### Staged dispute / overdue finalize (Issue #975)
+
+When `resolve_round` runs with `dispute_ledgers > 0`, the settlement is parked in
+`PendingDisputes` until someone calls `finalize_round` (or `void_round` while the
+window is open). No round is active, but **claims stay locked** (`ClaimLocked`),
+so the probe reports code `8` (`AWAITING_FINALIZE`, exit **1**) instead of
+`4` (`NO_ACTIVE_ROUND`).
+
+The JSON output adds a `dispute` block so a monitor can distinguish "window still
+open" from "finalize overdue":
+
+```json
+"dispute": {
+  "window_ledgers": 50,
+  "pending_outcome": true,
+  "deadline_ledger": 20040,
+  "finalize_overdue": true
+}
+```
+
+* `finalize_overdue: false` — the dispute window is still open. Action: wait, or
+  `void_round` if the result is disputed.
+* `finalize_overdue: true` — the deadline has passed and `finalize_round` is
+  callable. Action: run it now. Exit code stays **1 (WARN)** but the text output
+  prints `Dispute: OVERDUE — call finalize_round`.
+
+```bash
+stellar contract invoke --id <CONTRACT_ID> --source <ANY> --network <NETWORK> \
+  -- finalize_round --round_id <ROUND_ID>
+```
+
+Fields are read with defaults, so a probe built from this branch still works
+against a deployment that predates them (it reports `dispute.pending_outcome:
+false`).
 
 ### No-round policy
 
@@ -53,6 +91,39 @@ with a live oracle and no pause is a normal operational state — it does not
 indicate a problem. If your use case requires alerting on "no active round"
 (e.g. for a live demo or hackathon), monitor the `has_active_round` field
 via `--json` output instead of treating the exit code as authoritative.
+
+## Offline dry-run (fixtures)
+
+`--fixture` reads a captured `ProtocolHealthStatus` JSON instead of calling the
+chain. Use it to test alert rules, dashboards, and README examples without a
+deployment, and to reproduce a monitor decision from a production snapshot.
+
+```bash
+# Healthy protocol → exit 0
+./scripts/health_probe/health_probe.sh --fixture scripts/health_probe/fixtures/healthy.json
+
+# Staged dispute, window still open → exit 1 (WARN)
+./scripts/health_probe/health_probe.sh --fixture scripts/health_probe/fixtures/pending-open.json --json
+
+# Finalize overdue → exit 1 (WARN), finalize_overdue=true
+./scripts/health_probe/health_probe.sh --fixture scripts/health_probe/fixtures/pending-overdue.json
+```
+
+Shipped fixtures:
+
+| File | `status_code` | `finalize_overdue` | Expected exit |
+|---|---|---|---|
+| `fixtures/healthy.json` | `0` | `false` | `0` |
+| `fixtures/pending-open.json` | `8` | `false` | `1` |
+| `fixtures/pending-overdue.json` | `8` | `true` | `1` |
+
+Capture a new fixture from a live contract:
+
+```bash
+stellar contract invoke --id "$CONTRACT_ID" --source "$SOURCE" --network "$NETWORK" \
+  --send=no -- get_protocol_health > /tmp/health.json
+./scripts/health_probe/health_probe.sh --fixture /tmp/health.json --json
+```
 
 ## JSON output schema
 
@@ -71,6 +142,12 @@ via `--json` output instead of treating the exit code as authoritative.
     "active": true,
     "phase_code": 1,
     "phase_label": "betting"
+  },
+  "dispute": {
+    "window_ledgers": 0,
+    "pending_outcome": false,
+    "deadline_ledger": 0,
+    "finalize_overdue": false
   },
   "schema_version": 3,
   "ledger": {
@@ -95,6 +172,10 @@ via `--json` output instead of treating the exit code as authoritative.
 | `oracle.status_code`           | u32     | Raw oracle status: 0=active, 1=degraded, 2=offline, 3=unknown |
 | `round.active`                 | bool    | Whether a round is currently active                  |
 | `round.phase_code`             | u32     | 0=no_round, 1=betting, 2=running, 3=resolvable       |
+| `dispute.window_ledgers`       | u32     | Configured dispute window; `0` = immediate settlement |
+| `dispute.pending_outcome`      | bool    | A resolved round is staged and awaits `finalize_round` |
+| `dispute.deadline_ledger`      | u32     | Ledger at which `finalize_round` becomes callable; `0` = none |
+| `dispute.finalize_overdue`     | bool    | `true` when the staged outcome is past its deadline  |
 | `schema_version`               | u32     | On-chain storage schema version                      |
 | `ledger.sequence`              | u32     | Ledger at which this snapshot was taken              |
 | `ledger.timestamp`             | u64     | Unix timestamp of the ledger                         |

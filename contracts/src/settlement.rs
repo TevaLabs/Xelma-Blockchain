@@ -57,6 +57,30 @@ fn _read_pending_dispute(env: &Env, round_id: u64) -> Option<PendingDisputeSettl
     pending.get(round_id)
 }
 
+/// Read-only summary of the staged dispute outcome, if one exists.
+///
+/// Returns `(round_id, deadline_ledger)`. Used by `get_protocol_health` to
+/// surface rounds that are resolved but still awaiting `finalize_round`
+/// (Issue #975). `Map` iteration is key-ordered, so the lowest `round_id` wins
+/// when more than one result is staged.
+pub fn get_pending_dispute_summary(env: &Env) -> Option<(u64, u32)> {
+    let key = _pending_disputes_key(env);
+    if env.storage().persistent().has(&key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
+    }
+    let pending: Map<u64, PendingDisputeSettlement> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or(Map::new(env));
+    pending
+        .iter()
+        .next()
+        .map(|(round_id, settlement)| (round_id, settlement.deadline_ledger))
+}
+
 fn _write_pending_dispute(env: &Env, settlement: &PendingDisputeSettlement) {
     let key = _pending_disputes_key(env);
     let mut pending: Map<u64, PendingDisputeSettlement> = env
