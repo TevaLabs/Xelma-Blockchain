@@ -22,10 +22,17 @@ the whole map. The new design stores each user's record under a composite
 | **`Position(round_id, user)`** | `UserPosition` | **NEW** — indexed UpDown bet |
 | **`PrecisionPosition(round_id, user)`** | `PrecisionPrediction` | **NEW** — indexed precision guess |
 | **`RoundParticipants(round_id)`** | `Vec<Address>` | **NEW** — ordered list for resolution iteration |
+| **`PendingOutcome(round_id)`** | `PendingOutcome` | validated oracle result awaiting dispute-window finalization; TTL refreshed on read/write |
 | `CancelledRound(round_id)` | `bool` | marker for cancelled rounds (cleaned up on prune) |
 | **`ArchivedRound(round_id)`** | `ArchivedRoundSummary` | **NEW** — compact post-settlement history |
 | **`RecentArchivedRoundIds`** | `Vec<u64>` | **NEW** — FIFO index for archive retention |
 | **`UserRoundOutcome(round_id, user)`** | `UserRoundOutcome` | **NEW** — per-user outcome at settlement |
+| **`RoundStartLedger(start_ledger)`** | `u64` | **NEW** — ledger-sequence uniqueness claim (`start_ledger` → owning `round_id`) that enforces oracle-binding invariant I10-A |
+
+Deferred outcomes use one persistent entry per round instead of rewriting a
+contract-wide map. Reads and writes extend the entry with the standard
+`TTL_BUMP_THRESHOLD` / `TTL_BUMP_AMOUNT` policy, and finalization or an accepted
+dispute removes only that round's entry.
 
 ## Archived Round Summaries
 
@@ -50,7 +57,7 @@ Each summary records:
 | Query | Returns | Notes |
 |---|---|---|
 | `get_archived_round(round_id)` | `Option<ArchivedRoundSummary>` | Returns `None` if pruned or never existed. |
-| `get_recent_archived_rounds(limit)` | `Vec<ArchivedRoundSummary>` | Newest-first list; `limit = 0` returns empty. Capped by retention limit. |
+| `get_recent_archived_rounds(limit)` | `Result<Vec<ArchivedRoundSummary>, ContractError>` | Newest-first list; `limit` must be `1..=MAX_PAGE_SIZE` (100), otherwise `PageSizeExceeded` (94). Capped by retention limit. |
 | `get_user_archived_participation(user, round_id)` | `Option<UserRoundOutcome>` | Returns `None` if the round was pruned (consistent missing-id semantics). |
 | `get_round_status(round_id)` | `RoundStatus` | Returns `Unknown` for pruned/non-existent rounds; `Cancelled` if a `CancelledRound` marker exists (even if archive pruned). |
 
@@ -102,6 +109,33 @@ This guarantees that downstream indexers and explorers see a consistent view:
 once a round is pruned, it is indistinguishable from a round that never existed,
 except for the `CancelledRound` marker which provides status continuity for
 admin-cancelled rounds.
+
+## RoundStartLedger uniqueness key (PROTOCOL_SPEC I10-A)
+
+Oracle payloads bind to `Round.start_ledger` through `OraclePayload.round_id`,
+so a ledger sequence must back at most one round. `create_round` claims the
+current ledger sequence under `DataKeyScoped::RoundStartLedger(start_ledger) ->
+round_id` and rejects any reuse with `RoundStartLedgerReused` (code 93). See
+[PROTOCOL_SPEC I10-A](PROTOCOL_SPEC.md#i10-a-start_ledger-uniquely-identifies-a-round)
+for the full threat model.
+
+- **Writer:** `create_round` checks that the key is absent, then writes it
+alongside the `ActiveRound` update.
+- **Lifetime / cleanup:** retained permanently; no code path removes this
+key. Each marker is a tiny `u32 → u64` entry written once per round.
+- **Cancel:** `cancel_round` does not remove the marker. A replacement round
+cannot be created in the same ledger; keepers that batch cancel and create
+must retry `create_round` after the ledger advances.
+- **Resolve:** `resolve_round` also leaves the marker in place so historical
+uniqueness is preserved.
+- **Relation to `ConsumedOracleNonce`:** `RoundStartLedger` prevents
+cross-round collisions at creation time and is keyed by ledger sequence
+(`start_ledger`) with the owning monotonic `round_id` as value.
+`ConsumedOracleNonce(round_id, nonce)` prevents nonce replay within a single
+round at settlement and is keyed by the monotonic `round_id`. Both guards are
+required: I10-A makes the `start_ledger` payload binding unambiguous, and the
+nonce marker stops a second payload for the same round. Do not prune either
+key without revisiting I10-A.
 
 ## Operation cost — before vs after
 
@@ -165,6 +199,8 @@ loop, each as an O(1) ledger entry rather than a slice of one large blob.
 and removes each `Position(round_id, user)` (and `PrecisionPosition` for
 precision mode), then removes the participant list entry itself. The legacy
 single-map keys are also `remove`d in case they exist from pre-migration data.
+`RoundStartLedger(start_ledger)` is intentionally **not** removed by
+`resolve_round` or `cancel_round` (see above).
 
 ## Determinism guarantees
 

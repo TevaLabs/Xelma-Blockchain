@@ -9,6 +9,7 @@ use crate::access_control;
 use crate::errors::ContractError;
 use crate::governance;
 use crate::insurance;
+use crate::oracle_committee::{self, CommitteeMember, CommitteePayload};
 use crate::types::{
     AccessState, ArchivedRoundSummary, BetSide, ConfigChangeKind, ConfigChangePayload, DataKeyCore,
     DataKeyScoped, DeviationReferenceMode, FeeModel, GovAction, GovProposal, LeaderboardEntry,
@@ -1079,6 +1080,68 @@ impl VirtualTokenContract {
         settlement::resolve_round_multi(env, payload)
     }
 
+    /// Resolves the active round from stake-weighted oracle committee
+    /// reports: stake-weighted median, stake quorum, per-feeder auth
+    /// (Issue #946). Legacy `resolve_round` and `resolve_round_multi` are
+    /// unchanged.
+    pub fn resolve_round_committee(
+        env: Env,
+        payload: CommitteePayload,
+    ) -> Result<(), ContractError> {
+        settlement::resolve_round_committee(env, payload)
+    }
+
+    /// Registers or updates an oracle committee member (admin only).
+    pub fn set_committee_member(
+        env: Env,
+        feeder: Address,
+        stake: i128,
+        active: bool,
+    ) -> Result<(), ContractError> {
+        oracle_committee::set_committee_member(&env, feeder, stake, active)
+    }
+
+    /// Removes an oracle committee member (admin only).
+    pub fn remove_committee_member(env: Env, feeder: Address) -> Result<(), ContractError> {
+        oracle_committee::remove_committee_member(&env, feeder)
+    }
+
+    /// Slashes a committee member's registered stake (admin only); returns
+    /// the amount slashed.
+    pub fn slash_committee_member(
+        env: Env,
+        feeder: Address,
+        amount: i128,
+    ) -> Result<i128, ContractError> {
+        oracle_committee::slash_committee_member(&env, feeder, amount)
+    }
+
+    /// Sets the committee quorum in basis points of active stake (admin only).
+    pub fn set_committee_quorum_bps(env: Env, bps: u32) -> Result<(), ContractError> {
+        oracle_committee::set_committee_quorum_bps(&env, bps)
+    }
+
+    /// Returns the registered oracle committee members.
+    pub fn get_committee_members(env: Env) -> Vec<CommitteeMember> {
+        oracle_committee::get_committee_members(&env)
+    }
+
+    /// Returns the committee quorum in basis points (default 6 600).
+    pub fn get_committee_quorum_bps(env: Env) -> u32 {
+        oracle_committee::get_committee_quorum_bps(&env)
+    }
+
+    /// Enables RealToken collateral mode with a SAC/Soroban token (admin
+    /// only, one-shot, fresh deployment only) (Issue #947).
+    pub fn set_collateral_token(env: Env, token: Address) -> Result<(), ContractError> {
+        crate::collateral::set_collateral_token(&env, token)
+    }
+
+    /// Returns the collateral token address; `None` means Virtual mode.
+    pub fn get_collateral_token(env: Env) -> Option<Address> {
+        crate::collateral::get_collateral_token(&env)
+    }
+
     pub fn cancel_round(env: Env, reason: u32) -> Result<(), ContractError> {
         settlement::cancel_round(env, reason)
     }
@@ -1141,6 +1204,10 @@ impl VirtualTokenContract {
         queries::get_active_round(env)
     }
 
+    /// Returns the one-sided settlement policy for the active round.
+    ///
+    /// Never panics: with no active round (fresh deploy, or between rounds)
+    /// it returns the default `OneSidedPolicy::Refund` (#828).
     pub fn get_one_sided_policy(env: Env) -> OneSidedPolicy {
         let active_round: Option<Round> = env.storage().persistent().get(&DataKeyCore::ActiveRound);
         if let Some(round) = active_round {
@@ -1173,7 +1240,12 @@ impl VirtualTokenContract {
         queries::get_archived_round(env, round_id)
     }
 
-    pub fn get_recent_archived_rounds(env: Env, limit: u32) -> Vec<ArchivedRoundSummary> {
+    /// Returns up to `limit` most recently archived rounds (newest first).
+    /// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with `PageSizeExceeded`.
+    pub fn get_recent_archived_rounds(
+        env: Env,
+        limit: u32,
+    ) -> Result<Vec<ArchivedRoundSummary>, ContractError> {
         queries::get_recent_archived_rounds(env, limit)
     }
 
@@ -1209,19 +1281,23 @@ impl VirtualTokenContract {
         queries::get_updown_positions(env)
     }
 
+    /// Returns a deterministic slice of Precision-mode predictions.
+    /// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with `PageSizeExceeded`.
     pub fn get_precision_predictions_page(
         env: Env,
         offset: u32,
         limit: u32,
-    ) -> Vec<PrecisionPrediction> {
+    ) -> Result<Vec<PrecisionPrediction>, ContractError> {
         queries::get_precision_predictions_page(env, offset, limit)
     }
 
+    /// Returns a deterministic slice of Up/Down positions.
+    /// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with `PageSizeExceeded`.
     pub fn get_updown_positions_page(
         env: Env,
         offset: u32,
         limit: u32,
-    ) -> Vec<(Address, UserPosition)> {
+    ) -> Result<Vec<(Address, UserPosition)>, ContractError> {
         queries::get_updown_positions_page(env, offset, limit)
     }
 
@@ -1349,24 +1425,26 @@ impl VirtualTokenContract {
     }
 
     /// Paginated wins leaderboard for `season_id` — live for the active
-    /// season, frozen archive for any past season.
+    /// season, frozen archive for any past season. Rejects `limit == 0` or
+    /// `limit > MAX_PAGE_SIZE` with `PageSizeExceeded`.
     pub fn get_season_leaderboard_by_wins(
         env: Env,
         season_id: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<SeasonLeaderboardEntry> {
+    ) -> Result<Vec<SeasonLeaderboardEntry>, ContractError> {
         leaderboard::get_season_leaderboard_by_wins(env, season_id, offset, limit)
     }
 
     /// Paginated best-streak leaderboard for `season_id` — live for the
-    /// active season, frozen archive for any past season.
+    /// active season, frozen archive for any past season. Rejects
+    /// `limit == 0` or `limit > MAX_PAGE_SIZE` with `PageSizeExceeded`.
     pub fn get_season_leaderboard_by_streak(
         env: Env,
         season_id: u32,
         offset: u32,
         limit: u32,
-    ) -> Vec<SeasonLeaderboardEntry> {
+    ) -> Result<Vec<SeasonLeaderboardEntry>, ContractError> {
         leaderboard::get_season_leaderboard_by_streak(env, season_id, offset, limit)
     }
 }
