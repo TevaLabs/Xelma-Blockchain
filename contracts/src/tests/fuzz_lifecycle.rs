@@ -25,8 +25,6 @@ use crate::types::{BetSide, OraclePayload};
 
 /// Randomized actions covering all major protocol lifecycle entrypoints.
 #[derive(Debug, Clone)]
-/// Randomized actions covering all major protocol lifecycle entrypoints.
-#[derive(Debug, Clone)]
 pub enum LifecycleAction {
     CreateRound { start_price: u128 },
     MintUser { user_idx: usize },
@@ -97,9 +95,62 @@ fn action_generator() -> impl Strategy<Value = LifecycleAction> {
     ]
 }
 
+/// Returns the repo-root `target/fuzz_last_failure.json` path used by the
+/// nightly workflow's artifact upload step.
+fn failure_artifact_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("target")
+        .join("fuzz_last_failure.json")
+}
+
+/// Writes a machine-readable failure record so CI can always upload the exact
+/// repro seed and action trace, even when the test panics without creating a
+/// `fuzz_*.log` file.
+fn write_failure_artifact(
+    seed: u64,
+    mode: &str,
+    step_idx: usize,
+    invariant_name: &str,
+    failed_action: &LifecycleAction,
+    diff: &str,
+    history: &[LifecycleAction],
+) {
+    let path = failure_artifact_path();
+    let replay = format!(
+        "SEED={} FUZZ_MODE={} cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture",
+        seed, mode
+    );
+    let trace: std::vec::Vec<std::string::String> =
+        history.iter().map(|a| format!("{:?}", a)).collect();
+    let payload = serde_json::json!({
+        "seed": seed,
+        "mode": mode,
+        "failing_step_index": step_idx,
+        "violated_invariant": invariant_name,
+        "failed_action": format!("{:?}", failed_action),
+        "diagnostic": diff,
+        "action_trace": trace,
+        "replay_command": replay,
+    });
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match serde_json::to_string_pretty(&payload) {
+        Ok(json) => {
+            if std::fs::write(&path, json).is_ok() {
+                std::println!("Structured fuzz failure artifact written: {}", path.display());
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::write(&path, format!("{{\"seed\":{},\"mode\":\"{}\"}}", seed, mode));
+        }
+    }
+}
+
 /// Helper to format failure diagnostics upon invariant violation.
 fn report_fuzz_failure(
-    seed: Option<u64>,
+    seed: u64,
     mode: &str,
     step_idx: usize,
     invariant_name: &str,
@@ -107,10 +158,19 @@ fn report_fuzz_failure(
     diff: &str,
     history: &[LifecycleAction],
 ) -> ! {
+    write_failure_artifact(
+        seed,
+        mode,
+        step_idx,
+        invariant_name,
+        failed_action,
+        diff,
+        history,
+    );
     panic!(
         "\n================ PROPERTY FUZZ INVARIANT VIOLATION ================\n\
          Mode: {}\n\
-         Seed: {:?}\n\
+         Seed: {}\n\
          Failing Step Index: {}\n\
          Violated Invariant: {}\n\
          Failed Action: {:?}\n\
@@ -130,13 +190,19 @@ fn fuzz_protocol_lifecycle_invariants() {
         (15u32, 20u32)
     };
 
-    let seed_opt: Option<u64> = env::var("SEED").ok().and_then(|v| v.parse().ok());
-    std::println!("Fuzz execution seed recorded: {:?}", seed_opt);
+    let seed: u64 = env::var("SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0x5EED_CAFE)
+        });
+    std::println!("Fuzz execution seed recorded: {}", seed);
 
     let mut config = Config::with_cases(cases);
-    if let Some(seed) = seed_opt {
-        config.rng_seed = RngSeed::Fixed(seed);
-    }
+    config.rng_seed = RngSeed::Fixed(seed);
 
     let mut runner = TestRunner::new(config);
     let actions_strategy = prop::collection::vec(action_generator(), 1..=seq_len as usize);
@@ -247,7 +313,7 @@ fn fuzz_protocol_lifecycle_invariants() {
                 "Conservation Leak: accounted={}, total_minted={}",
                 total_accounted, total_minted
             );
-            report_fuzz_failure(seed_opt, &mode, step_idx, "Asset Conservation", act, &diff, &actions);
+            report_fuzz_failure(seed, &mode, step_idx, "Asset Conservation", act, &diff, &actions);
         }
 
         // ── INVARIANT 2: Non-Negative Balances ────────────────────────────────
@@ -256,14 +322,14 @@ fn fuzz_protocol_lifecycle_invariants() {
             let pending = client.get_pending_winnings(u);
             if bal < 0 || pending < 0 {
                 let diff = format!("Negative user balance/pending for {:?}: bal={}, pending={}", u, bal, pending);
-                report_fuzz_failure(seed_opt, &mode, step_idx, "Non-Negative Balances", act, &diff, &actions);
+                report_fuzz_failure(seed, &mode, step_idx, "Non-Negative Balances", act, &diff, &actions);
             }
         }
 
         // ── INVARIANT 3: Treasury Fee Consistency ─────────────────────────────
         if treasury < 0 {
             let diff = format!("Negative protocol fee treasury: {}", treasury);
-            report_fuzz_failure(seed_opt, &mode, step_idx, "Treasury Fee Consistency", act, &diff, &actions);
+            report_fuzz_failure(seed, &mode, step_idx, "Treasury Fee Consistency", act, &diff, &actions);
         }
 
         // ── INVARIANT 4: Round Lifecycle State Finality ───────────────────────
@@ -273,7 +339,7 @@ fn fuzz_protocol_lifecycle_invariants() {
             let res = client.try_place_bet(dummy_user, &1_0000000i128, &BetSide::Up);
             if res.is_ok() || client.balance(dummy_user) != bal_before {
                 let diff = "Bet accepted or balance modified when no active round exists".to_string();
-                report_fuzz_failure(seed_opt, &mode, step_idx, "Round Lifecycle Finality", act, &diff, &actions);
+                report_fuzz_failure(seed, &mode, step_idx, "Round Lifecycle Finality", act, &diff, &actions);
             }
         }
 
@@ -285,7 +351,7 @@ fn fuzz_protocol_lifecycle_invariants() {
                 let claimed = claim_res.unwrap_or(0);
                 if claimed != 0 || client.balance(u) != bal_before {
                     let diff = format!("Claim returned non-zero ({}) or balance changed on 0 pending winnings", claimed);
-                    report_fuzz_failure(seed_opt, &mode, step_idx, "Claim Protection", act, &diff, &actions);
+                    report_fuzz_failure(seed, &mode, step_idx, "Claim Protection", act, &diff, &actions);
                 }
             }
         }

@@ -143,10 +143,14 @@ field is validated in order; a failure at any step rejects the entire submission
   replaced within the same ledger would otherwise let a payload signed for the
   first round settle the second. `create_round` rejects such a reuse with
   `RoundStartLedgerReused` (code 93). See `PROTOCOL_SPEC.md` invariant I10.
+  The regression is covered by
+  [`test_same_ledger_round_recreation_rejected`](../contracts/src/tests/adversarial/oracle.rs)
+  and the recovery path by
+  [`test_round_recreation_allowed_after_ledger_advances`](../contracts/src/tests/adversarial/oracle.rs).
 - **Operational impact:** after a cancel or settle, the replacement round must be
   created in a later ledger. Normal sequential operation already satisfies this;
   a keeper that batches cancel and create into a single ledger must retry the
-  create once the ledger advances.
+  create once the ledger advances. See [Playbook H](#playbook-h-roundstartledgerreused-code-93).
 
 **`nonce`**
 - 64-bit value, unique **per round**. The contract records
@@ -483,7 +487,7 @@ MultiFeedPayload {
 |-------|------|--------------|-------|-----|
 | `OracleTimestampOutsideWindow` | 66 | Payload timestamp is outside the round-relative window `[start - skew, end + skew]` | Compare `payload.timestamp` against `get_active_round()` timestamps and `get_oracle_timestamp_skew()`. | Ensure the price was observed during the round's active window. The timestamp must be after round creation and before the estimated round end + skew. |
 | `InvalidOracleRound` | 19 | `payload.round_id` does not match `ActiveRound.start_ledger` — most often because the monotonic `Round.round_id` was submitted instead | Call `get_active_round()` and compare `payload.round_id` against **`start_ledger`**, not `round_id`. | Set `payload.round_id = active_round.start_ledger`. |
-| `RoundStartLedgerReused` | 93 | `create_round` was called in a ledger that already backed another round's `start_ledger` (e.g. cancel and re-create batched into one ledger) | Compare `env.ledger().sequence()` against the cancelled round's `start_ledger`. | Wait for the ledger to advance, then retry `create_round`. Oracle payloads bind to `start_ledger`, so it must be unique per round. |
+| `RoundStartLedgerReused` | 93 | `create_round` was called in a ledger that already backed another round's `start_ledger` (e.g. cancel and re-create batched into one ledger) | Compare `env.ledger().sequence()` against the cancelled round's `start_ledger`. Regression test: `contracts/src/tests/adversarial/oracle.rs::test_same_ledger_round_recreation_rejected`. | Wait for the ledger to advance (one ledger is enough), then retry `create_round`. Oracle payloads bind to `start_ledger`, so it must be unique per round. See [Playbook H](#playbook-h-roundstartledgerreused-code-93). |
 | `FutureOracleData` | 24 | `payload.timestamp > env.ledger().timestamp()` | Check system clock skew vs ledger time. Oracle machine's clock may be ahead. | Use `Date.now() / 1000` or NTP-synchronised time; never fabricate timestamps. |
 | `OracleNonceReused` | 33 | `(round_id, nonce)` pair was already consumed | Check the oracle's nonce tracking for this round. | Increment the nonce value and resubmit. |
 | `OracleDeviationExceeded` | 41 | Price deviation > configured `OracleMaxDeviationBps` | Compute `diff_bps = abs(price - start_price) * 10000 / start_price`. | Either wait for market stability, ask admin to [arm the override](#34-admin-deviation-override--arming-the-one-shot), or adjust `OracleMaxDeviationBps` via config timelock. |
@@ -701,6 +705,30 @@ Fix:      Ensure each feed has a unique source ID (0, 1, 2, …).
 Prevention:
   - Maintain a mapping of feed name → source ID in your oracle service.
   - Validate sources are unique before building the payload.
+```
+
+### Playbook H: `RoundStartLedgerReused` (code 93)
+
+```
+Symptom:  create_round returns RoundStartLedgerReused (code 93)
+Cause:    The current ledger already backed another round's start_ledger.
+          Typically caused by keeper automation batching cancel_round (or
+          resolve_round + finalize) and create_round into the same ledger.
+Check:    Compare env.ledger().sequence() with the cancelled/settled round's
+          start_ledger. If they are equal, the ledger is already claimed.
+Fix:
+  1. Wait for the ledger to advance by at least one sequence.
+  2. Retry create_round. The failed call did not create a round or consume
+     anything; no manual cleanup is needed.
+Prevention:
+  - Do not pack cancel/settle and create_round into one transaction or
+    one ledger. Insert a ledger wait between them.
+  - Treat code 93 as retryable: back off one ledger and re-submit.
+Why:      OraclePayload.round_id binds to start_ledger, so one ledger can
+          back at most one round (PROTOCOL_SPEC.md I10-A).
+Tests:    contracts/src/tests/adversarial/oracle.rs
+            - test_same_ledger_round_recreation_rejected
+            - test_round_recreation_allowed_after_ledger_advances
 ```
 
 ---

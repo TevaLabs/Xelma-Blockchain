@@ -16,7 +16,7 @@ FUZZ_MODE=fast cargo test --package xelma-contract --lib tests::fuzz_lifecycle
 ```
 
 ### 2. Extended Mode (Nightly & Local Stress Testing)
-Runs extended randomized action sequences (longer trace depth, higher case count) for deep state exploration. This mode runs automatically every night via [.github/workflows/nightly-fuzz-extended.yml](file:///C:/Users/SOSA/Downloads/od/Xelma-Blockchain/.github/workflows/nightly-fuzz-extended.yml) or on manual `workflow_dispatch`.
+Runs extended randomized action sequences (longer trace depth, higher case count) for deep state exploration. This mode runs automatically every night via [.github/workflows/nightly-fuzz-extended.yml](../.github/workflows/nightly-fuzz-extended.yml) or on manual `workflow_dispatch`.
 
 ```bash
 FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle
@@ -46,6 +46,49 @@ To replay and debug a specific failing run deterministically, supply the reporte
 ```bash
 SEED=1847291048291 cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture
 ```
+
+### Structured failure artifact (`target/fuzz_last_failure.json`)
+
+On any invariant violation the harness **also** writes a structured JSON artifact
+to `<repo-root>/target/fuzz_last_failure.json` before panicking. This makes the
+repro seed and action trace available even when the test panics without creating
+any `target/fuzz_*.log` file. The nightly workflow uploads this path on every run
+(`if: always()`), so it is present on forced failures too.
+
+Artifact shape:
+
+```json
+{
+  "seed": 1847291048291,
+  "mode": "extended",
+  "failing_step_index": 12,
+  "violated_invariant": "Asset Conservation",
+  "failed_action": "PlaceBet { user_idx: 1, amount: 50000000, side: Up }",
+  "diagnostic": "Conservation Leak: accounted=50000001, total_minted=50000000",
+  "action_trace": ["CreateRound { start_price: 20000000 }", "..."],
+  "replay_command": "SEED=1847291048291 FUZZ_MODE=extended cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture"
+}
+```
+
+#### Downloading the artifact from CI
+
+1. Open the **Nightly Extended Fuzzing** workflow run (Actions tab, or a manual
+   `workflow_dispatch` run).
+2. Under **Artifacts**, download `fuzz-extended-logs`.
+3. Extract it and open `fuzz_last_failure.json`.
+4. Copy the `seed` field (or run `replay_command` verbatim).
+
+#### Replaying locally
+
+```bash
+# Use the mode and seed from the artifact
+SEED=<seed from fuzz_last_failure.json> FUZZ_MODE=<mode from artifact> \
+  cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture
+```
+
+The same `SEED` reproduces the same action sequence deterministically. If the
+failure was found locally, the file is already at `target/fuzz_last_failure.json`
+in the repository root.
 
 ---
 
