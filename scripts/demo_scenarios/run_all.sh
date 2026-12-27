@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run_all.sh — One-command runner for all three demo scenarios.
+# run_all.sh — One-command runner for all demo scenarios.
 #
 # Builds the contract once, starts a single network container, and runs each
 # scenario against the same ephemeral deployment. Every scenario is isolated
@@ -28,7 +28,7 @@ START_TS="$(date +%s)"
 
 echo "══════════════════════════════════════════════════════════════════"
 echo "  Xelma Demo Scenario Pack"
-echo "  4 scenarios: Up-Win, Down-Win, Precision-Tie, Multi-Feed-Quorum"
+echo "  5 scenarios: Up-Win, Down-Win, Precision-Tie, Multi-Feed-Quorum, Keeper-Loop"
 echo "  Started: $(date -d @"$START_TS" 2>/dev/null || date -r "$START_TS")"
 echo "══════════════════════════════════════════════════════════════════"
 echo ""
@@ -123,6 +123,7 @@ run_scenario "$SCRIPT_DIR/scenario_up_win.sh"        "Up-Win"
 run_scenario "$SCRIPT_DIR/scenario_down_win.sh"      "Down-Win"
 run_scenario "$SCRIPT_DIR/scenario_precision_tie.sh" "Precision-Tie"
 run_scenario "$SCRIPT_DIR/scenario_multi_feed.sh"    "Multi-Feed-Quorum"
+run_scenario "$SCRIPT_DIR/scenario_keeper_loop.sh"   "Keeper-Loop"
 
 # ── Summary ──────────────────────────────────────────────────────────────────
 END_TS="$(date +%s)"

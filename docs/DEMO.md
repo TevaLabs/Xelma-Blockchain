@@ -11,17 +11,19 @@ correctness.
 | 1 | **Up-Win** | Up/Down (mode 0) | Rises (1.5 → 1.65) | UP bettors split the DOWN pool |
 | 2 | **Down-Win** | Up/Down (mode 0) | Falls (1.5 → 1.35) | DOWN bettors split the UP pool |
 | 3 | **Precision-Tie** | Precision (mode 1) | Hits predicted price (1.55) | Both predict the same winning price → tie-split with remainder to first |
+| 4 | **Keeper-Loop** | Up/Down (mode 0) | Rises (1.5 → 1.65) | After settlement, `create_next_from_template` opens the next round; overlap is rejected |
 
 ## Quick Start
 
 ```bash
-# One command — builds WASM, starts local network, runs all 3 scenarios
+# One command — builds WASM, starts local network, runs all scenarios
 ./scripts/demo_scenarios/run_all.sh
 
 # Run a single scenario
 ./scripts/demo_scenarios/scenario_up_win.sh
 ./scripts/demo_scenarios/scenario_down_win.sh
 ./scripts/demo_scenarios/scenario_precision_tie.sh
+./scripts/demo_scenarios/scenario_keeper_loop.sh
 ```
 
 ## Prerequisites
@@ -40,6 +42,16 @@ jq --version
 ```
 
 ## What Each Scenario Asserts
+
+### Keeper-Loop (`scenario_keeper_loop.sh`)
+
+**Setup**: Admin stores a round template (`set_round_template`), runs one Up/Down round to
+resolution (Alice UP wins), then acts as the keeper.
+
+**Expected**: `create_next_from_template` emits `("template","applied")` and
+`("round","created")`, the new round id is greater than the settled one, uses the template
+price, and is in the Betting phase. A second call while that round is active is rejected
+(single-active-round guard). The settled round stays archived as `Resolved`.
 
 ### Up-Win (`scenario_up_win.sh`)
 

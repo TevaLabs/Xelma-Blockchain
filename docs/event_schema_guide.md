@@ -140,3 +140,23 @@ Conservations across event streams:
 * Treasury balance monotonically increases across `fee_collected`
   events and monotonically decreases across `fee_withdrawn` events.
 
+
+## Section: Early cash-out and insurance fund events
+
+These events are documented field by field, with emission order, in the
+canonical schema:
+
+* **Early cash-out**: [`("cashout", "early")`](EVENT_SCHEMA.md#cashout-early),
+  payload `(user, round_id, side, stake, cashout, forfeit)`. `cashout + forfeit == stake`.
+* **Insurance fund**: [Insurance fund events](EVENT_SCHEMA.md#insurance-fund-events-issue-367).
+  Covers `("ins", "split")`, `("ins", "covcfg")`, `("ins", "evlist")`,
+  `("ins", "fee_coll")`, `("ins", "coverage")`, `("ins", "topup")` and
+  `("ins", "withdraw")`.
+* **Constitution amendments**: [Constitution amendment events](EVENT_SCHEMA.md#constitution-amendment-events-issue-363),
+  under topic0 `"const"`.
+
+Fund monitoring: the insurance fund balance can be rebuilt from the last field
+of `fee_coll`, `coverage`, `topup` and `withdraw`. When a fee has an insurance
+share, `("ins", "fee_coll")` is emitted immediately before
+`("protocol", "fee_coll")` for the same fee. Together they add up to the full
+fee or forfeit.

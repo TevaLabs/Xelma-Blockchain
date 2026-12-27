@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Type definitions for the XLM Price Prediction Market.
 
-use soroban_sdk::{contracttype, Address, BytesN, Vec};
+use crate::fee_incidence::FeeIncidence;
+use soroban_sdk::{contracttype, Address, BytesN, Symbol, Val, Vec};
 
 /// Round mode for prediction type
 #[contracttype]
@@ -162,6 +163,12 @@ pub enum DataKeyExt {
     Amendment(u64),
     /// Monotonic counter for amendment IDs (Issue #363).
     NextAmendmentId,
+    /// Stake-weighted oracle committee registry: Vec<CommitteeMember> (Issue #946).
+    CommitteeMembers,
+    /// Committee quorum in basis points of active stake (Issue #946).
+    CommitteeQuorumBps,
+    /// Collateral token (SAC) address; set = RealToken collateral mode (Issue #947).
+    CollateralToken,
 }
 
 /// Parameterised and round-scoped storage keys.
@@ -185,6 +192,8 @@ pub enum DataKeyScoped {
     PrecisionCommitment(u64, Address),
     /// Ordered participant list for a round: round_id → Vec<Address>
     RoundParticipants(u64),
+    /// Deferred oracle outcome awaiting the end of its dispute window.
+    PendingOutcome(u64),
     /// Marker for a cancelled round: round_id → true
     CancelledRound(u64),
     /// Per-round consumed oracle nonce: (round_id, nonce) → true.
@@ -221,16 +230,42 @@ pub enum DataKeyScoped {
     /// which is not unique on its own: a round can be cancelled and replaced
     /// within a single ledger. This marker lets settlement reject a payload whose
     /// `start_ledger` resolves to a different round than the active one.
+    ///
+    /// The marker is retained permanently: neither `cancel_round` nor
+    /// `resolve_round` removes it (see `PROTOCOL_SPEC.md` invariant I10-A and
+    /// `STORAGE_DESIGN.md`).
     RoundStartLedger(u32),
 }
 
 /// Fee incidence model (Issue #268).
+///
+/// ABI-facing mirror of [`FeeIncidence`], which is the SDK-free type the
+/// shared settlement engine uses. Discriminants are identical, so the
+/// conversion is lossless and the two must be kept in step.
 #[contracttype]
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(u32)]
 pub enum FeeModel {
     FeeOnPot = 0,
     FeeOnWinnings = 1,
+}
+
+impl From<FeeModel> for FeeIncidence {
+    fn from(model: FeeModel) -> Self {
+        match model {
+            FeeModel::FeeOnPot => FeeIncidence::FeeOnPot,
+            FeeModel::FeeOnWinnings => FeeIncidence::FeeOnWinnings,
+        }
+    }
+}
+
+impl From<FeeIncidence> for FeeModel {
+    fn from(model: FeeIncidence) -> Self {
+        match model {
+            FeeIncidence::FeeOnPot => FeeModel::FeeOnPot,
+            FeeIncidence::FeeOnWinnings => FeeModel::FeeOnWinnings,
+        }
+    }
 }
 
 /// Identifies which critical risk setting is pending timelocked activation.
@@ -465,15 +500,26 @@ pub struct OracleHeartbeatRecord {
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Round {
-    pub round_id: u64,       // Unique monotonically increasing round identifier
-    pub price_start: u128,   // Starting XLM price in stroops
-    pub start_ledger: u32,   // Ledger when round was created
-    pub start_timestamp: u64,  // Ledger timestamp when round was created
-    pub bet_end_ledger: u32, // Ledger when betting closes
-    pub end_ledger: u32,     // Ledger when round ends (~5s per ledger)
-    pub pool_up: i128,       // Total vXLM bet on UP
-    pub pool_down: i128,     // Total vXLM bet on DOWN
-    pub mode: RoundMode,     // Round mode: UpDown (0) or Precision (1)
+    pub round_id: u64,        // Unique monotonically increasing round identifier
+    pub price_start: u128,    // Starting XLM price in stroops
+    pub start_ledger: u32,    // Ledger when round was created
+    pub start_timestamp: u64, // Ledger timestamp when round was created
+    pub bet_end_ledger: u32,  // Ledger when betting closes
+    pub end_ledger: u32,      // Ledger when round ends (~5s per ledger)
+    pub pool_up: i128,        // Total vXLM bet on UP
+    pub pool_down: i128,      // Total vXLM bet on DOWN
+    pub mode: RoundMode,      // Round mode: UpDown (0) or Precision (1)
+}
+
+/// Validated oracle result staged until its dispute window closes.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingOutcome {
+    pub round: Round,
+    pub final_price: u128,
+    pub confidence: Option<u32>,
+    pub resolved_at_ledger: u32,
+    pub deadline_ledger: u32,
 }
 
 /// Aggregated active-round pool composition for frontend transparency.
@@ -574,11 +620,19 @@ pub enum RoundArchiveStatus {
 /// | code | label           | severity | meaning                                   |
 /// |------|-----------------|----------|-------------------------------------------|
 /// | 0    | HEALTHY         | none     | All subsystems nominal                    |
-/// | 1    | PAUSED          | critical | Contract is emergency-paused               |
+/// | 1    | PAUSED          | critical | `RuntimeMode::FullyPaused`                |
 /// | 2    | ORACLE_STALE    | warning  | Oracle heartbeat is stale or offline      |
 /// | 3    | ROUND_STALE     | warning  | Round is past its end ledger but unresolved|
 /// | 4    | NO_ACTIVE_ROUND | info     | No round currently active (idle protocol) |
 /// | 5    | MULTIPLE_ISSUES | critical | Two or more issues detected simultaneously|
+/// | 6    | CLAIMS_ONLY     | warning  | `RuntimeMode::ClaimsOnly`                 |
+/// | 7    | ACCESS_RESTRICTED | info   | Allowlist mode on; otherwise healthy      |
+/// | 8    | AWAITING_FINALIZE | warning | Staged dispute outcome not finalized yet  |
+///
+/// Precedence: PAUSED > MULTIPLE_ISSUES > CLAIMS_ONLY > AWAITING_FINALIZE >
+/// ORACLE_STALE > ROUND_STALE > NO_ACTIVE_ROUND > ACCESS_RESTRICTED > HEALTHY.
+/// ClaimsOnly, stale oracle, stale round and a staged dispute outcome each
+/// count as one issue.
 ///
 /// ## Phase codes (`active_round_phase`)
 ///
@@ -600,7 +654,8 @@ pub enum RoundArchiveStatus {
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProtocolHealthStatus {
-    /// Whether the contract is emergency-paused (`Paused == true`)
+    /// `true` only in `RuntimeMode::FullyPaused` (same as `is_paused()`);
+    /// `ClaimsOnly` is reported via `status_code == 6`, not this flag.
     pub paused: bool,
     /// Whether the oracle heartbeat is non-stale and not offline
     pub oracle_live: bool,
@@ -618,6 +673,20 @@ pub struct ProtocolHealthStatus {
     pub ledger_timestamp: u64,
     /// Composite status code (see mapping table above)
     pub status_code: u32,
+    /// Configured dispute-window length in ledgers (`0` = no dispute window,
+    /// settlement is immediate)
+    pub dispute_ledgers: u32,
+    /// `true` when a resolved round is staged in `PendingDisputes` and is
+    /// waiting for `finalize_round` (or `void_round`). Claims stay locked
+    /// (`ClaimLocked`) until it is finalized.
+    pub pending_outcome: bool,
+    /// Ledger at which `finalize_round` becomes callable. `0` when
+    /// `pending_outcome` is `false`.
+    pub pending_outcome_deadline: u32,
+    /// `true` when `pending_outcome` is `true` and the current ledger is at or
+    /// past `pending_outcome_deadline` — i.e. finalization is overdue and
+    /// `finalize_round` should be called now.
+    pub finalize_overdue: bool,
 }
 
 /// Compact historical round summary persisted after resolve or cancel.
@@ -660,27 +729,30 @@ pub struct OracleRotationProposal {
 ///
 /// | value | variant      | description                                                             |
 /// |-------|--------------|-------------------------------------------------------------------------|
-/// | 0     | `Active`     | Not paused; a round is currently active (bets open or running).          |
-/// | 1     | `Paused`     | Emergency-paused by the admin; no mutations accepted except unpause.     |
-/// | 2     | `ClaimsOnly` | Not paused; no active round. Only `claim_winnings` is meaningful.        |
+/// | 0     | `Active`     | `RuntimeMode::Normal` and a round is active; round mutations accepted.   |
+/// | 1     | `Paused`     | `RuntimeMode::FullyPaused`; every mutation (including claims) blocked.   |
+/// | 2     | `ClaimsOnly` | `RuntimeMode::ClaimsOnly`, or `Normal` with no active round; claims and settlement allowed. |
 ///
 /// ## Transition rules
 ///
-/// - `ClaimsOnly` → `Active` when `create_round()` succeeds.
-/// - `Active` → `ClaimsOnly` when `resolve_round()` or `cancel_round()` completes.
-/// - Any state → `Paused` when `pause_contract()` is called.
-/// - `Paused` → `Active` when `unpause_contract()` is called *and* an active round still exists.
-/// - `Paused` → `ClaimsOnly` when `unpause_contract()` is called *and* no active round exists.
+/// - `ClaimsOnly` → `Active` when `create_round()` succeeds in `Normal` mode.
+/// - `Active` → `ClaimsOnly` when `resolve_round()` or `cancel_round()` completes,
+///   or when `set_runtime_mode(1)` is called.
+/// - Any state → `Paused` when `pause_contract()` / `set_runtime_mode(2)` is called.
+/// - `Paused` → `Active` when the mode returns to `Normal` *and* an active round still exists.
+/// - `Paused` → `ClaimsOnly` when the mode returns to `Normal` with no active round,
+///   or is set to `ClaimsOnly`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum ProtocolStatus {
-    /// The contract is not paused and has a currently active round.
+    /// `RuntimeMode::Normal` and a round is currently active.
     Active = 0,
-    /// The contract is emergency-paused by the admin.
+    /// `RuntimeMode::FullyPaused`: every mutation is blocked, including claims.
     Paused = 1,
-    /// The contract is not paused, but no round is active.
-    /// Mutating actions are limited to claiming pending winnings.
+    /// `RuntimeMode::ClaimsOnly`, or `Normal` with no active round.
+    /// Round mutations are blocked (or have no round to act on); claims and
+    /// settlement remain available.
     ClaimsOnly = 2,
 }
 
@@ -987,11 +1059,14 @@ pub enum AmendmentStatus {
     Pending = 0,
     /// Veto has been exercised, proposal is cancelled
     Vetoed = 1,
-    /// Timelock period has elapsed, ready for activation
+    /// Timelock period has elapsed, ready for activation. Only reported by
+    /// `get_amendment`; storage keeps `Pending` until activation.
     ActivationReady = 2,
-    /// Amendment has been activated and parameter changed
+    /// Amendment has been activated. Note: activation currently records the
+    /// status only; it does not yet apply `new_value` to the parameter.
     Activated = 3,
-    /// Amendment expired before activation
+    /// Amendment expired before activation. Reserved: no code path currently
+    /// produces it (amendments have no activation expiry).
     Expired = 4,
 }
 
@@ -1004,7 +1079,7 @@ pub struct Amendment {
     pub id: u64,
     pub proposer: Address,
     pub parameter_name: Symbol,
-    pub new_value: Val,
+    pub new_value: i128,
     pub created_at_ledger: u32,
     pub veto_deadline_ledger: u32,
     pub activation_deadline_ledger: u32,

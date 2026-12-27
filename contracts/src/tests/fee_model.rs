@@ -8,7 +8,9 @@
 //! - Edge cases: one-sided pools, all-unrevealed, ties, zero-profit
 
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
-use crate::types::{BetSide, DataKeyCore, FeeModel, OraclePayload, PrecisionPrediction};
+use crate::types::{
+    BetSide, ConfigChangeKind, DataKeyCore, FeeModel, OraclePayload, PrecisionPrediction,
+};
 use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
@@ -63,7 +65,7 @@ fn resolve_at(
         network_id: env.ledger().network_id(),
         contract_addr: contract_id.clone(),
         confidence: None,
-    attestation: None,
+        attestation: None,
     });
 }
 
@@ -411,6 +413,68 @@ fn set_and_get_fee_model() {
     assert_eq!(client.get_fee_model(), FeeModel::FeeOnPot);
 }
 
+/// Issue #970: `set_fee_model` applies **immediately** while
+/// `set_protocol_fee_bps` is **timelocked**. Flipping the incidence mid-round
+/// changes the fee charged at the next settlement with no pending config and
+/// no delay, so an operator cannot rely on timelock safety for it.
+///
+/// Pools: `pool_up = 800` (alice 700 + charlie 100), `pool_down = 300` (bob).
+/// Price falls, so Down wins: FeeOnWinnings charges 10% of the losing pool
+/// (800) = 80, while FeeOnPot would charge 10% of the pot (1100) = 110.
+#[test]
+fn fee_model_flip_mid_round_is_immediate_while_fee_bps_is_timelocked() {
+    let env = Env::default();
+    let (client, contract_id, _admin, _oracle) = setup_contract(&env);
+
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let charlie = Address::generate(&env);
+    client.mint_initial(&alice);
+    client.mint_initial(&bob);
+    client.mint_initial(&charlie);
+
+    client.create_round(&1_000u128, &None);
+    client.place_bet(&alice, &700, &BetSide::Up);
+    client.place_bet(&charlie, &100, &BetSide::Up);
+    client.place_bet(&bob, &300, &BetSide::Down);
+
+    assert_eq!(client.get_fee_model(), FeeModel::FeeOnPot);
+    // Active rate is 10%. Written directly so the round is not held up by the
+    // timelock that guards the scheduling entrypoint.
+    set_fee_bps_now(&env, &contract_id, 1_000);
+
+    // Both changes are issued mid-round, after the bets and before resolve.
+    client.schedule_protocol_fee_bps(&Some(500u32));
+    client.set_fee_model(&FeeModel::FeeOnWinnings);
+
+    // Asymmetry: the rate change waits for its timelock, the model change does not.
+    assert!(
+        client
+            .get_pending_config_change(&ConfigChangeKind::ProtocolFeeBps)
+            .is_some(),
+        "fee bps change must be pending under the timelock"
+    );
+    assert!(
+        client
+            .get_pending_config_change(&ConfigChangeKind::FeeModel)
+            .is_none(),
+        "fee model change must not be pending: it applies immediately"
+    );
+    assert_eq!(client.get_protocol_fee_bps(), Some(1_000u32));
+    assert_eq!(client.get_fee_model(), FeeModel::FeeOnWinnings);
+
+    env.ledger().with_mut(|li| li.sequence_number = 12);
+    let treasury_before = client.get_protocol_fee_treasury();
+    resolve_at(&env, &client, &contract_id, 500u128);
+    let fee = client.get_protocol_fee_treasury() - treasury_before;
+
+    // The flipped incidence takes effect at this settlement...
+    assert_eq!(fee, 80, "FeeOnWinnings must charge 10% of the losing pool");
+    // ...and the still-pending 5% rate did not take effect.
+    assert_ne!(fee, 110, "FeeOnPot must not be used after the mid-round flip");
+    assert_eq!(client.get_pending_winnings(&bob), 1_100 - 80);
+}
+
 // ─── Edge cases ──────────────────────────────────────────────────────────────
 
 /// UpDown one-sided pool: fee must be 0 regardless of model (no profit).
@@ -462,8 +526,12 @@ fn fee_never_charged_on_tie_regardless_of_model() {
 
         assert_eq!(client.get_pending_winnings(&alice), 7);
         assert_eq!(client.get_pending_winnings(&bob), 13);
-        assert_eq!(client.get_protocol_fee_treasury() - treasury_before, 0,
-            "Fee was charged on tie with model {:?}", model);
+        assert_eq!(
+            client.get_protocol_fee_treasury() - treasury_before,
+            0,
+            "Fee was charged on tie with model {:?}",
+            model
+        );
     }
 }
 

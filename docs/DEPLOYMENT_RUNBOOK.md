@@ -35,6 +35,10 @@ The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.
 - [ ] Confirm the deployed artifact hash/SHA256 checksum matches the reviewed build.
 - [ ] Run the release checklist script: `python3 scripts/check_release_checklist.py --network mainnet --strict`.
 - [ ] Review the pending config changes and ensure the timelock is acceptable.
+- [ ] If a fee setting changes, confirm which kind it is: the fee **rate**
+      (`set_protocol_fee_bps`) is timelocked, but the fee **incidence**
+      (`set_fee_model`) is **immediate** and applies to any round that has not
+      settled yet. See [§8](#8-operator-warning-fee-incidence-is-not-timelocked).
 - [ ] Confirm an operator can access the pause/rollback path before deployment starts.
 
 ## 2. Staged rollout expectations
@@ -89,40 +93,70 @@ The output artifact is located at: `target/wasm32v1-none/release/xelma_contract.
 
 ## 7. Operator Playbook: Archive Retention & Expired Pending Winnings Reclaim
 
-### 7.1 FIFO Archive Prune
+The full playbook, with commands, events, failure modes and linked
+entrypoints, is in
+[OPS_ARCHIVE_RECLAIM_PLAYBOOK.md](OPS_ARCHIVE_RECLAIM_PLAYBOOK.md). Quick reference:
 
-Operators manage the on-chain archive depth using the `archive_retention` threshold and the `prune_archived_rounds` entrypoint in [contracts/src/admin.rs](file:///C:/Users/SOSA/Downloads/od/Xelma-Blockchain/contracts/src/admin.rs).
+### 7.1 Archive retention (automatic FIFO prune)
 
-* **Authorization**: Admin-only (`admin.require_auth()`).
-* **CLI Command**:
+* There is no manual prune entrypoint. Pruning happens on each archive write
+  (resolve / cancel / fallback / void) once more than `archive_retention`
+  rounds are archived.
+* Set the depth (admin, immediate, `1..=10000`, default `128`):
   ```bash
-  soroban contract invoke --id <CONTRACT_ID> --source-account <ADMIN_KEY> --network <NETWORK> -- prune_archived_rounds --max_prune_count 50
+  stellar contract invoke --id <CONTRACT_ID> --source <ADMIN> --network <NETWORK> -- set_archive_retention --limit 256
   ```
-* **Threshold Configuration**:
+* Watch `("archive", "pruned")` with `(round_id, retention_limit)`. Lowering the
+  limit prunes the whole backlog on the **next** archive write.
+* Failure modes: `#23 WindowOutOfRange` (limit out of range), `#22 ContractPaused` (FullyPaused).
+
+### 7.2 Reclaiming expired pending winnings
+
+* Enable the expiry through the config timelock (disabled by default):
   ```bash
-  soroban contract invoke --id <CONTRACT_ID> --source-account <ADMIN_KEY> --network <NETWORK> -- set_archive_retention --retention_count 100
+  stellar contract invoke ... -- schedule_pending_winnings_expiry --ledgers 518400
+  # after activation_ledger (get_pending_config_change), in Normal mode:
+  stellar contract invoke ... -- apply_scheduled_changes --kind PendingWinningsExpiry
   ```
-* **Monitoring & Failure Modes**:
-  - Monitor `("admin", "archive_pruned")` contract events for pruned counts.
-  - If `prune_archived_rounds` fails with `NotInitialized` or authorization error, verify admin signature.
-  - Excessive archival depth without pruning increases persistent storage footprint.
-
-### 7.2 Reclaiming Expired Pending Winnings
-
-Unclaimed user winnings past the global expiration threshold can be reclaimed into the protocol fee treasury.
-
-* **Authorization**: Admin-only (`admin.require_auth()`).
-* **CLI Command**:
+* Reclaim one user at a time (admin). Funds move to the **admin's** balance:
   ```bash
-  soroban contract invoke --id <CONTRACT_ID> --source-account <ADMIN_KEY> --network <NETWORK> -- reclaim_expired_pending_winnings --max_users 50
+  stellar contract invoke ... -- reclaim_expired_pending_winnings --user <G...>
   ```
-* **Failure Modes & Safety**:
-  - Unclaimed amounts that have not reached the expiration threshold remain untouched.
-  - Emits `("admin", "pending_reclaimed")` with `(user, amount, reclaimed_to_treasury)`.
+* Watch `("claim", "expired")` with `(user, amount, admin)`.
+* Failure modes: `#78 ExpiryNotConfigured`, `#77 PendingWinningsNotFound`,
+  `#86 PendingWinningsNotExpired` (any new credit resets the timer),
+  `#22 ContractPaused` (FullyPaused; ClaimsOnly is allowed).
 
 ---
 
-## 8. Post-deployment
+## 8. Operator warning: fee incidence is NOT timelocked
+
+The two fee knobs behave differently. This is intentional and unchanged, but it
+is easy to get wrong during an incident.
+
+| Entrypoint | Timelock | Effective |
+|---|---|---|
+| `schedule_protocol_fee_bps` (aliased by `set_protocol_fee_bps`) | **yes**, `CONFIG_TIMELOCK_LEDGERS` | after `apply_scheduled_changes(ProtocolFeeBps)` |
+| `set_fee_model` | **no** | immediately, at the next settlement |
+
+What this means in practice:
+
+* Changing the fee **rate** is safe to schedule. It waits for the timelock, and
+  `get_pending_config_change(ProtocolFeeBps)` shows it is pending.
+* Changing the fee **incidence** takes effect at once. If a round is betting,
+  running, or already staged in its dispute window, that round is paid under the
+  new model. There is no pending entry to review.
+* **Do not** call `set_fee_model` during a live round or a staged dispute unless
+  you intend to change that round's payouts. Prefer to change incidence between
+  rounds.
+* Document any incidence change in the incident timeline: it cannot be caught
+  by the timelock review step.
+
+Reference: [FEE_MODEL.md § Operator warning](FEE_MODEL.md#️-operator-warning-the-two-knobs-have-different-safety).
+
+---
+
+## 9. Post-deployment
 
 - [ ] Confirm the admin and oracle addresses match the intended identities.
 - [ ] Verify the deployed artifact hash and network ID.

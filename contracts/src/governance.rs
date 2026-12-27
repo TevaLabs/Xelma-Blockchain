@@ -3,11 +3,13 @@
 //! On-Chain Constitution for Parameter Governance (Issue #363).
 
 use crate::admin::{_require_supported_schema, _set_mode};
-use crate::common::{_emit_action_rejected, _extend_persistent_ttl, DEFAULT_GOV_PROPOSAL_TTL_LEDGERS};
+use crate::common::{
+    _emit_action_rejected, _extend_persistent_ttl, DEFAULT_GOV_PROPOSAL_TTL_LEDGERS,
+};
 use crate::errors::ContractError;
 use crate::types::{
-    DataKeyCore, DataKeyExt, DataKeyScoped, GovAction, GovProposal, GovProposalStatus, RuntimeMode,
-    Amendment, AmendmentStatus, ConstitutionMetadata,
+    Amendment, AmendmentStatus, ConstitutionMetadata, DataKeyCore, DataKeyExt, DataKeyScoped,
+    GovAction, GovProposal, GovProposalStatus, RuntimeMode,
 };
 use soroban_sdk::{symbol_short, Address, Env};
 
@@ -161,7 +163,12 @@ pub fn propose(
     #[allow(deprecated)]
     env.events().publish(
         (symbol_short!("gov"), symbol_short!("proposed")),
-        (proposal_id, proposer, _action_code(&action), expires_at_ledger),
+        (
+            proposal_id,
+            proposer,
+            _action_code(&action),
+            expires_at_ledger,
+        ),
     );
 
     Ok(proposal_id)
@@ -301,15 +308,21 @@ pub fn execute(env: Env, executor: Address, proposal_id: u64) -> Result<(), Cont
             _execute_withdraw_fee(&env, &recipient, *amount)?;
         }
         GovAction::SetTreasuryAddress(treasury) => {
-            env.storage().persistent().set(&DataKeyCore::ProtocolFeeTreasury, &treasury);
+            env.storage()
+                .persistent()
+                .set(&DataKeyCore::ProtocolFeeTreasury, &treasury);
             _extend_persistent_ttl(&env, &DataKeyCore::ProtocolFeeTreasury);
         }
         GovAction::SetAdmin(new_admin) => {
-            env.storage().persistent().set(&DataKeyCore::Admin, &new_admin);
+            env.storage()
+                .persistent()
+                .set(&DataKeyCore::Admin, &new_admin);
             _extend_persistent_ttl(&env, &DataKeyCore::Admin);
         }
         GovAction::SetOracle(new_oracle) => {
-            env.storage().persistent().set(&DataKeyCore::Oracle, &new_oracle);
+            env.storage()
+                .persistent()
+                .set(&DataKeyCore::Oracle, &new_oracle);
             _extend_persistent_ttl(&env, &DataKeyCore::Oracle);
         }
         GovAction::WithdrawInsuranceFund(recipient, amount) => {
@@ -356,9 +369,18 @@ fn _execute_withdraw_fee(
     env.storage().persistent().set(&treasury_key, &new_treasury);
     _extend_persistent_ttl(env, &treasury_key);
 
-    let recipient_bal: i128 = crate::common::balance(env.clone(), recipient.clone());
-    let new_bal = crate::common::payout_add(recipient_bal, amount)?;
-    crate::common::_set_balance(env, recipient.clone(), new_bal);
+    // RealToken mode transfers the fee out of escrow (Issue #947).
+    match crate::collateral::real_token_adapter(env) {
+        Some(adapter) => {
+            use crate::collateral::CollateralAdapter;
+            adapter.collect_fee(env, recipient, amount)?;
+        }
+        None => {
+            let recipient_bal: i128 = crate::common::balance(env.clone(), recipient.clone());
+            let new_bal = crate::common::payout_add(recipient_bal, amount)?;
+            crate::common::_set_balance(env, recipient.clone(), new_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(
@@ -417,7 +439,8 @@ pub fn get_gov_proposal(env: Env, proposal_id: u64) -> Option<GovProposal> {
     let mut proposal: GovProposal = env.storage().persistent().get(&p_key)?;
 
     let current_ledger = env.ledger().sequence();
-    if (proposal.status == GovProposalStatus::Pending || proposal.status == GovProposalStatus::Approved)
+    if (proposal.status == GovProposalStatus::Pending
+        || proposal.status == GovProposalStatus::Approved)
         && current_ledger > proposal.expires_at_ledger
     {
         proposal.status = GovProposalStatus::Expired;
@@ -427,10 +450,9 @@ pub fn get_gov_proposal(env: Env, proposal_id: u64) -> Option<GovProposal> {
 }
 
 // ─── On-Chain Constitution Framework (Issue #363) ─────────────────────────────
-//!
-//! This module implements the on-chain constitution system for parameter governance,
-//! introducing immutable, timelocked, and dual-approval parameters with optional
-//! veto and guardian windows before activation.
+// This module implements the on-chain constitution system for parameter governance,
+// introducing immutable, timelocked, and dual-approval parameters with optional
+// veto and guardian windows before activation.
 
 /// Establishes the on-chain constitution with initial governance parameters (admin only).
 ///
@@ -472,7 +494,11 @@ pub fn establish_constitution(
     #[allow(deprecated)]
     env.events().publish(
         (symbol_short!("const"), symbol_short!("estab")),
-        (veto_window_ledgers, timelock_ledgers, dual_approval_required),
+        (
+            veto_window_ledgers,
+            timelock_ledgers,
+            dual_approval_required,
+        ),
     );
 
     Ok(())
@@ -497,7 +523,7 @@ pub fn propose_amendment(
     env: Env,
     proposer: Address,
     parameter_name: soroban_sdk::Symbol,
-    new_value: soroban_sdk::Val,
+    new_value: i128,
 ) -> Result<u64, ContractError> {
     _require_supported_schema(&env)?;
     proposer.require_auth();
@@ -545,7 +571,13 @@ pub fn propose_amendment(
     #[allow(deprecated)]
     env.events().publish(
         (symbol_short!("const"), symbol_short!("amend")),
-        (amendment_id, proposer, parameter_name, veto_deadline, activation_deadline),
+        (
+            amendment_id,
+            proposer,
+            parameter_name,
+            veto_deadline,
+            activation_deadline,
+        ),
     );
 
     Ok(amendment_id)
@@ -555,11 +587,7 @@ pub fn propose_amendment(
 ///
 /// Once vetoed, an amendment cannot be reactivated without a new proposal.
 /// This is the governance backstop against unwanted parameter changes.
-pub fn veto_amendment(
-    env: Env,
-    vetoer: Address,
-    amendment_id: u64,
-) -> Result<(), ContractError> {
+pub fn veto_amendment(env: Env, vetoer: Address, amendment_id: u64) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
     vetoer.require_auth();
 
@@ -654,16 +682,22 @@ pub fn activate_amendment(
 }
 
 /// Retrieves an amendment proposal record by ID.
+///
+/// This is a pure read. A `Pending` amendment whose timelock has elapsed
+/// (`current_ledger > activation_deadline_ledger`) is reported as
+/// `ActivationReady`; the stored status stays `Pending` so that
+/// `activate_amendment` can still act on it. Earlier versions wrote
+/// `Expired` to storage here, at exactly the point activation became legal,
+/// so a single read permanently blocked activation.
 pub fn get_amendment(env: Env, amendment_id: u64) -> Option<Amendment> {
     let a_key = DataKeyCore::Ext(DataKeyExt::Amendment(amendment_id));
-    _extend_persistent_ttl(&env, &a_key);
     let mut amendment: Amendment = env.storage().persistent().get(&a_key)?;
+    _extend_persistent_ttl(&env, &a_key);
 
-    let current_ledger = env.ledger().sequence();
-    if amendment.status == AmendmentStatus::Pending && current_ledger > amendment.activation_deadline_ledger {
-        amendment.status = AmendmentStatus::Expired;
-        env.storage().persistent().set(&a_key, &amendment);
-        _extend_persistent_ttl(&env, &a_key);
+    if amendment.status == AmendmentStatus::Pending
+        && env.ledger().sequence() > amendment.activation_deadline_ledger
+    {
+        amendment.status = AmendmentStatus::ActivationReady;
     }
 
     Some(amendment)

@@ -11,8 +11,8 @@ use crate::config::{
 use crate::errors::ContractError;
 use crate::types::{
     ArchivedRoundSummary, BetSide, DataKey, DataKeyCore, DataKeyScoped, LeaderboardEntry,
-    MarketSnapshot, PrecisionCommitment, PrecisionPayoutPolicy, PrecisionPrediction,
-    PendingWinningsUpdatedAtKey, Round, RoundMode, RoundPhase, RoundPoolStats, RoundTemplate,
+    MarketSnapshot, PendingWinningsUpdatedAtKey, PrecisionCommitment, PrecisionPayoutPolicy,
+    PrecisionPrediction, Round, RoundMode, RoundPhase, RoundPoolStats, RoundTemplate,
     SeasonArchive, SimulationResult, UserOutcomeType, UserPosition, UserRoundOutcome, UserStats,
 };
 use soroban_sdk::{Address, Env, Map, Vec};
@@ -170,7 +170,17 @@ pub fn get_archived_round(env: Env, round_id: u64) -> Option<ArchivedRoundSummar
 }
 
 /// Returns up to `limit` most recently archived rounds (newest first).
-pub fn get_recent_archived_rounds(env: Env, limit: u32) -> Vec<ArchivedRoundSummary> {
+///
+/// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with
+/// `ContractError::PageSizeExceeded` before scanning storage.
+pub fn get_recent_archived_rounds(
+    env: Env,
+    limit: u32,
+) -> Result<Vec<ArchivedRoundSummary>, ContractError> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(ContractError::PageSizeExceeded);
+    }
+
     let env_ref = &env;
     let recent: Vec<u64> = env
         .storage()
@@ -179,8 +189,8 @@ pub fn get_recent_archived_rounds(env: Env, limit: u32) -> Vec<ArchivedRoundSumm
         .unwrap_or(Vec::new(env_ref));
 
     let mut result = Vec::new(env_ref);
-    if limit == 0 || recent.is_empty() {
-        return result;
+    if recent.is_empty() {
+        return Ok(result);
     }
 
     let retention_limit = env
@@ -210,7 +220,7 @@ pub fn get_recent_archived_rounds(env: Env, limit: u32) -> Vec<ArchivedRoundSumm
             }
         }
     }
-    result
+    Ok(result)
 }
 
 /// Returns a compact per-user outcome record for a specific archived round.
@@ -432,14 +442,16 @@ pub fn get_updown_positions(env: Env) -> Map<Address, UserPosition> {
 }
 
 /// Returns a deterministic slice of Precision-mode predictions for the active round.
+///
+/// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with
+/// `ContractError::PageSizeExceeded` before scanning storage.
 pub fn get_precision_predictions_page(
     env: Env,
     offset: u32,
     limit: u32,
-) -> Vec<PrecisionPrediction> {
-    let limit = limit.min(MAX_PAGE_SIZE);
-    if limit == 0 {
-        return Vec::new(&env);
+) -> Result<Vec<PrecisionPrediction>, ContractError> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(ContractError::PageSizeExceeded);
     }
 
     let round = match env
@@ -448,7 +460,7 @@ pub fn get_precision_predictions_page(
         .get::<_, Round>(&DataKeyCore::ActiveRound)
     {
         Some(r) => r,
-        None => return Vec::new(&env),
+        None => return Ok(Vec::new(&env)),
     };
 
     let participants: Vec<Address> = env
@@ -460,7 +472,7 @@ pub fn get_precision_predictions_page(
 
     let total = participants.len();
     if offset >= total {
-        return Vec::new(&env);
+        return Ok(Vec::new(&env));
     }
 
     let end = offset.saturating_add(limit).min(total);
@@ -475,18 +487,20 @@ pub fn get_precision_predictions_page(
         }
     }
 
-    result
+    Ok(result)
 }
 
 /// Returns a slice of Up/Down positions for the active round as (Address, UserPosition) pairs.
+///
+/// Rejects `limit == 0` or `limit > MAX_PAGE_SIZE` with
+/// `ContractError::PageSizeExceeded` before scanning storage.
 pub fn get_updown_positions_page(
     env: Env,
     offset: u32,
     limit: u32,
-) -> Vec<(Address, UserPosition)> {
-    let limit = limit.min(MAX_PAGE_SIZE);
-    if limit == 0 {
-        return Vec::new(&env);
+) -> Result<Vec<(Address, UserPosition)>, ContractError> {
+    if limit == 0 || limit > MAX_PAGE_SIZE {
+        return Err(ContractError::PageSizeExceeded);
     }
 
     let round = match env
@@ -495,7 +509,7 @@ pub fn get_updown_positions_page(
         .get::<_, Round>(&DataKeyCore::ActiveRound)
     {
         Some(r) => r,
-        None => return Vec::new(&env),
+        None => return Ok(Vec::new(&env)),
     };
 
     let participants: Vec<Address> = env
@@ -507,7 +521,7 @@ pub fn get_updown_positions_page(
 
     let total = participants.len();
     if offset >= total {
-        return Vec::new(&env);
+        return Ok(Vec::new(&env));
     }
 
     let end = offset.saturating_add(limit).min(total);
@@ -522,7 +536,7 @@ pub fn get_updown_positions_page(
         }
     }
 
-    result
+    Ok(result)
 }
 
 /// Estimates payouts for the active round given a hypothetical final price, without mutating storage.
@@ -563,16 +577,24 @@ pub fn simulate_payout(env: Env, final_price: u128) -> Result<SimulationResult, 
                 if price_went_up {
                     winning_side = BetSide::Up;
                     winning_pool = round.pool_up;
-                    let (dw, dl, fee) =
-                        calculate_protocol_fee_updown(bps, fee_model, round.pool_up, round.pool_down)?;
+                    let (dw, dl, fee) = calculate_protocol_fee_updown(
+                        bps,
+                        fee_model,
+                        round.pool_up,
+                        round.pool_down,
+                    )?;
                     dist_winning = dw;
                     dist_losing = dl;
                     total_fee = fee;
                 } else if price_went_down {
                     winning_side = BetSide::Down;
                     winning_pool = round.pool_down;
-                    let (dw, dl, fee) =
-                        calculate_protocol_fee_updown(bps, fee_model, round.pool_down, round.pool_up)?;
+                    let (dw, dl, fee) = calculate_protocol_fee_updown(
+                        bps,
+                        fee_model,
+                        round.pool_down,
+                        round.pool_up,
+                    )?;
                     dist_winning = dw;
                     dist_losing = dl;
                     total_fee = fee;
@@ -583,10 +605,13 @@ pub fn simulate_payout(env: Env, final_price: u128) -> Result<SimulationResult, 
 
             for i in 0..participants.len() {
                 if let Some(user) = participants.get(i) {
-                    if let Some(pos) = env
-                        .storage()
-                        .persistent()
-                        .get::<_, UserPosition>(&DataKeyScoped::Position(round.round_id, user.clone()))
+                    if let Some(pos) =
+                        env.storage()
+                            .persistent()
+                            .get::<_, UserPosition>(&DataKeyScoped::Position(
+                                round.round_id,
+                                user.clone(),
+                            ))
                     {
                         let prediction_side = match pos.side {
                             BetSide::Up => 0,
@@ -698,9 +723,9 @@ pub fn simulate_payout(env: Env, final_price: u128) -> Result<SimulationResult, 
             let mut payout_pool: i128 = 0;
             if !winners.is_empty() && total_pot > 0 {
                 // Sum winner stakes for fee-on-winnings model
-                let winner_stakes: i128 = winners.iter().fold(0, |acc, w| {
-                    acc.checked_add(w.amount).unwrap_or(acc)
-                });
+                let winner_stakes: i128 = winners
+                    .iter()
+                    .fold(0, |acc, w| acc.checked_add(w.amount).unwrap_or(acc));
                 let (dist, fee) =
                     calculate_protocol_fee_precision(bps, fee_model, total_pot, winner_stakes)?;
                 total_fee = fee;

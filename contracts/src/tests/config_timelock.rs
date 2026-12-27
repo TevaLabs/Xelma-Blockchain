@@ -123,7 +123,7 @@ fn test_cancel_config_change_emits_event() {
     );
     assert_eq!(
         topics.get(1).unwrap().try_into_val(&env),
-        Ok(symbol_short!("cancelled"))
+        Ok(symbol_short!("cancel"))
     );
     assert_eq!(
         data.try_into_val(&env),
@@ -146,7 +146,7 @@ fn test_schedule_windows_emits_scheduled_event() {
     );
     assert_eq!(
         topics.get(1).unwrap().try_into_val(&env),
-        Ok(symbol_short!("scheduled"))
+        Ok(symbol_short!("sched"))
     );
     let pending = client
         .get_pending_config_change(&ConfigChangeKind::Windows)
@@ -184,6 +184,117 @@ fn test_apply_scheduled_windows_emits_applied_event() {
         data.try_into_val(&env),
         Ok((ConfigChangeKind::Windows, pending.activation_ledger))
     );
+}
+
+/// Collects the `("config", "applied")` payloads emitted by the last invocation.
+fn applied_events(env: &Env) -> std::vec::Vec<(ConfigChangeKind, u32)> {
+    let mut out = std::vec::Vec::new();
+    for (_contract, topics, data) in env.events().all().iter() {
+        if topics.len() == 2
+            && topics.get(0).unwrap().try_into_val(env) == Ok(symbol_short!("config"))
+            && topics.get(1).unwrap().try_into_val(env) == Ok(symbol_short!("applied"))
+        {
+            out.push(data.try_into_val(env).unwrap());
+        }
+    }
+    out
+}
+
+/// Issue #847: every timelocked setter, not only `Windows`, must emit exactly
+/// one `("config", "applied")` event carrying `(kind, activation_ledger)` when
+/// `apply_scheduled_changes` succeeds.
+#[test]
+fn test_apply_scheduled_emits_applied_event_for_each_kind() {
+    let (env, _, client) = setup();
+
+    client.schedule_max_stake(&Some(500_0000000));
+    client.schedule_oracle_stale_threshold(&7200);
+    client.schedule_oracle_deviation_bps(&Some(500));
+
+    let kinds = [
+        ConfigChangeKind::MaxStake,
+        ConfigChangeKind::OracleStaleThreshold,
+        ConfigChangeKind::OracleMaxDeviationBps,
+    ];
+    let mut activation = 0;
+    for kind in kinds.iter() {
+        let pending = client.get_pending_config_change(kind).unwrap();
+        activation = activation.max(pending.activation_ledger);
+    }
+    advance_to_activation(&env, activation);
+
+    for kind in kinds.iter() {
+        let pending_activation = client
+            .get_pending_config_change(kind)
+            .unwrap()
+            .activation_ledger;
+
+        client.apply_scheduled_changes(kind);
+
+        let applied = applied_events(&env);
+        assert_eq!(
+            applied.len(),
+            1,
+            "exactly one config/applied event per apply call ({:?})",
+            kind
+        );
+        assert_eq!(applied[0], (kind.clone(), pending_activation));
+        assert!(client.get_pending_config_change(kind).is_none());
+    }
+}
+
+/// Issue #847: a rejected apply (timelock not elapsed) must not emit
+/// `("config", "applied")`, and the pending change must remain scheduled.
+#[test]
+fn test_apply_scheduled_early_emits_no_applied_event() {
+    let (env, _, client) = setup();
+
+    client.schedule_windows(&10, &20);
+    let pending = client
+        .get_pending_config_change(&ConfigChangeKind::Windows)
+        .unwrap();
+    advance_to_activation(&env, pending.activation_ledger - 1);
+
+    let result = client.try_apply_scheduled_changes(&ConfigChangeKind::Windows);
+    assert_eq!(result, Err(Ok(ContractError::RoundNotEnded)));
+    assert!(applied_events(&env).is_empty());
+    assert!(client
+        .get_pending_config_change(&ConfigChangeKind::Windows)
+        .is_some());
+}
+
+/// Issue #847: the applied event is emitted together with the canonical
+/// `("config", "updated")` audit event; `updated` (written by the payload
+/// applier) comes first, then `applied` closes the timelock lifecycle.
+#[test]
+fn test_apply_scheduled_windows_emits_updated_then_applied() {
+    let (env, _, client) = setup();
+
+    client.schedule_windows(&10, &20);
+    let pending = client
+        .get_pending_config_change(&ConfigChangeKind::Windows)
+        .unwrap();
+    advance_to_activation(&env, pending.activation_ledger);
+    client.apply_scheduled_changes(&ConfigChangeKind::Windows);
+
+    let mut config_actions = std::vec::Vec::new();
+    for (_contract, topics, _data) in env.events().all().iter() {
+        if topics.len() == 2
+            && topics.get(0).unwrap().try_into_val(&env) == Ok(symbol_short!("config"))
+        {
+            let action: soroban_sdk::Symbol = topics.get(1).unwrap().try_into_val(&env).unwrap();
+            config_actions.push(action);
+        }
+    }
+    let applied_pos = config_actions
+        .iter()
+        .position(|a| *a == symbol_short!("applied"))
+        .expect("applied event");
+    let updated_pos = config_actions
+        .iter()
+        .position(|a| *a == symbol_short!("updated"))
+        .expect("updated event");
+    assert!(updated_pos < applied_pos);
 }
 
 #[test]
@@ -345,6 +456,9 @@ fn test_protocol_fee_timelock_full_cycle() {
     // Exactly at activation_ledger must succeed.
     env.ledger().with_mut(|li| li.sequence_number += 1);
     client.apply_scheduled_changes(&crate::types::ConfigChangeKind::ProtocolFeeBps);
+    // `env.events().all()` only covers the most recent invocation, so snapshot
+    // it before issuing any further (read-only) calls.
+    let apply_events = env.events().all();
     assert_eq!(client.get_protocol_fee_bps(), Some(500u32));
 
     // Pending entry must be cleared post-apply.
@@ -355,9 +469,7 @@ fn test_protocol_fee_timelock_full_cycle() {
     );
 
     // fee_bps_set event must be present.
-    let ev_count = env
-        .events()
-        .all()
+    let ev_count = apply_events
         .iter()
         .filter(|e| {
             let (_contract, topics, _data) = e;

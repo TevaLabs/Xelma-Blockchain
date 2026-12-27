@@ -99,6 +99,22 @@ Before merging a PR that includes contract changes, the author must annotate the
 
 ---
 
+### Oracle committee settlement and real-token collateral (#946, #947)
+
+**Classification:** MINOR. The change adds entrypoints
+(`resolve_round_committee`, `set/remove/slash_committee_member`,
+`set/get_committee_quorum_bps`, `get_committee_members`,
+`set/get_collateral_token`), adds `DataKeyExt` variants (`CommitteeMembers`,
+`CommitteeQuorumBps`, `CollateralToken`), adds event topics (`cmte/*`,
+`oracle/committee`, `oracle/nocmte`, `collat/token`) and adds the
+`ContractError` variants `CollateralTransferFailed` (103) and
+`CollateralModeLocked` (104). No existing signature, key, event or error code
+changed. Virtual-balance deployments behave exactly as before.
+
+**Migration:** None required. See [`MIGRATION.md`](./MIGRATION.md#oracle-committee-registry-and-real-token-collateral-946-947).
+
+---
+
 ### Removing the legacy `UpDownPositions` storage key
 
 **Classification:** MAJOR — any reader relying on the legacy key will find it absent.

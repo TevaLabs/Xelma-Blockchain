@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 use crate::common::{
     _derive_round_phase, _emit_action_rejected, _extend_persistent_ttl, _set_balance, balance,
-    payout_add, CURRENT_SCHEMA_VERSION, DEFAULT_BET_WINDOW_LEDGERS,
-    DEFAULT_ORACLE_STALE_THRESHOLD, DEFAULT_RUN_WINDOW_LEDGERS, MAX_TWAP_WINDOW_SAMPLES,
-    MIN_TWAP_WINDOW_SAMPLES, TTL_BUMP_AMOUNT, TTL_BUMP_THRESHOLD,
+    payout_add, CURRENT_SCHEMA_VERSION, DEFAULT_BET_WINDOW_LEDGERS, DEFAULT_ORACLE_STALE_THRESHOLD,
+    DEFAULT_RUN_WINDOW_LEDGERS, MAX_TWAP_WINDOW_SAMPLES, MIN_TWAP_WINDOW_SAMPLES, TTL_BUMP_AMOUNT,
+    TTL_BUMP_THRESHOLD,
 };
 use crate::errors::ContractError;
 use crate::types::{
-    AttestationConfig, AttestationConfigKey, DataKey, DataKeyCore, DataKeyExt,
-    DeviationConfig, DeviationConfigKey, DeviationReferenceMode, HbGateConfig, HbGateKey,
-    OracleHeartbeatRecord, OracleQuorumConfig, PolicyAction, ProtocolHealthStatus, Round,
-    RuntimeMode, PENDING_WINNINGS_EXPIRY_KEY, PendingWinningsUpdatedAtKey,
+    AttestationConfig, AttestationConfigKey, DataKey, DataKeyCore, DataKeyExt, DeviationConfig,
+    DeviationConfigKey, DeviationReferenceMode, HbGateConfig, HbGateKey, OracleHeartbeatRecord,
+    OracleQuorumConfig, PendingWinningsUpdatedAtKey, PolicyAction, ProtocolHealthStatus, Round,
+    RuntimeMode, PENDING_WINNINGS_EXPIRY_KEY,
 };
 use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol, Vec};
 
@@ -27,7 +27,9 @@ pub fn initialize(env: Env, admin: Address, oracle: Address) -> Result<(), Contr
     }
 
     env.storage().persistent().set(&DataKeyCore::Admin, &admin);
-    env.storage().persistent().set(&DataKeyCore::Oracle, &oracle);
+    env.storage()
+        .persistent()
+        .set(&DataKeyCore::Oracle, &oracle);
     env.storage()
         .persistent()
         .set(&DataKeyCore::Paused, &RuntimeMode::Normal);
@@ -374,11 +376,9 @@ pub fn arm_oracle_deviation_override(env: Env) -> Result<(), ContractError> {
 pub fn _load_deviation_config(env: &Env) -> DeviationConfig {
     let key = DeviationConfigKey::Config;
     if env.storage().persistent().has(&key) {
-        env.storage().persistent().extend_ttl(
-            &key,
-            TTL_BUMP_THRESHOLD,
-            TTL_BUMP_AMOUNT,
-        );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
     }
     env.storage()
         .persistent()
@@ -392,11 +392,9 @@ pub fn _load_deviation_config(env: &Env) -> DeviationConfig {
 fn _save_deviation_config(env: &Env, config: &DeviationConfig) {
     let key = DeviationConfigKey::Config;
     env.storage().persistent().set(&key, config);
-    env.storage().persistent().extend_ttl(
-        &key,
-        TTL_BUMP_THRESHOLD,
-        TTL_BUMP_AMOUNT,
-    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
 }
 
 /// Sets the oracle deviation reference mode and (for `Twap`) the trailing
@@ -461,11 +459,9 @@ pub fn get_deviation_window_samples(env: Env) -> u32 {
 pub fn _load_attestation_config(env: &Env) -> AttestationConfig {
     let key = AttestationConfigKey::Config;
     if env.storage().persistent().has(&key) {
-        env.storage().persistent().extend_ttl(
-            &key,
-            TTL_BUMP_THRESHOLD,
-            TTL_BUMP_AMOUNT,
-        );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
     }
     env.storage()
         .persistent()
@@ -492,11 +488,9 @@ pub fn set_attestation_key(env: Env, key: Option<BytesN<32>>) -> Result<(), Cont
     env.storage()
         .persistent()
         .set(&storage_key, &AttestationConfig { key: key.clone() });
-    env.storage().persistent().extend_ttl(
-        &storage_key,
-        TTL_BUMP_THRESHOLD,
-        TTL_BUMP_AMOUNT,
-    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&storage_key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
 
     #[allow(deprecated)]
     env.events().publish(
@@ -676,11 +670,9 @@ pub fn _consume_hb_override(env: &Env) -> bool {
 pub fn _load_hb_config(env: &Env) -> HbGateConfig {
     let key = HbGateKey::Config;
     if env.storage().persistent().has(&key) {
-        env.storage().persistent().extend_ttl(
-            &key,
-            TTL_BUMP_THRESHOLD,
-            TTL_BUMP_AMOUNT,
-        );
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
     }
     env.storage()
         .persistent()
@@ -696,11 +688,9 @@ pub fn _load_hb_config(env: &Env) -> HbGateConfig {
 pub fn _save_hb_config(env: &Env, config: &HbGateConfig) {
     let key = HbGateKey::Config;
     env.storage().persistent().set(&key, config);
-    env.storage().persistent().extend_ttl(
-        &key,
-        TTL_BUMP_THRESHOLD,
-        TTL_BUMP_AMOUNT,
-    );
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, TTL_BUMP_THRESHOLD, TTL_BUMP_AMOUNT);
 }
 
 /// Records an oracle heartbeat (oracle only).
@@ -826,18 +816,41 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         }
     };
 
+    // Staged dispute outcome (Issue #975): when `resolve_round` runs with
+    // `dispute_ledgers > 0` the settlement is parked in `PendingDisputes` until
+    // anyone calls `finalize_round` (or `void_round` while the window is open).
+    // Claims stay locked (`ClaimLocked`) meanwhile, so an idle protocol with a
+    // staged outcome must not be reported as healthy.
+    let dispute_ledgers = crate::config::get_dispute_ledgers(&env);
+    let (pending_outcome, pending_outcome_deadline) =
+        match crate::settlement::get_pending_dispute_summary(&env) {
+            Some((_round_id, deadline_ledger)) => (true, deadline_ledger),
+            None => (false, 0u32),
+        };
+    let finalize_overdue = pending_outcome && ledger_sequence >= pending_outcome_deadline;
+
     let schema_version = _schema_version(&env).unwrap_or(1);
     let mode = _current_mode(&env);
     let is_claims_only = mode == RuntimeMode::ClaimsOnly;
+    let access_restricted = crate::access_control::is_access_control_enabled(env.clone());
 
+    // Every non-`Normal` runtime mode counts as a degradation so that a
+    // ClaimsOnly incident can never mask a stale oracle or stale round
+    // (see "Status precedence" in docs/STATUS_CODES.md).
     let mut issues: u32 = 0;
     if paused {
+        issues += 1;
+    }
+    if is_claims_only {
         issues += 1;
     }
     if !oracle_live {
         issues += 1;
     }
     if has_active_round && active_round_phase == 3 {
+        issues += 1;
+    }
+    if pending_outcome {
         issues += 1;
     }
 
@@ -847,12 +860,16 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         5u32 // MULTIPLE_ISSUES
     } else if is_claims_only {
         6u32 // CLAIMS_ONLY
+    } else if pending_outcome {
+        8u32 // AWAITING_FINALIZE
     } else if !oracle_live {
         2u32 // ORACLE_STALE
     } else if has_active_round && active_round_phase == 3 {
         3u32 // ROUND_STALE
     } else if !has_active_round {
         4u32 // NO_ACTIVE_ROUND
+    } else if access_restricted {
+        7u32 // ACCESS_RESTRICTED
     } else {
         0u32 // HEALTHY
     };
@@ -867,6 +884,10 @@ pub fn get_protocol_health(env: Env) -> ProtocolHealthStatus {
         ledger_sequence,
         ledger_timestamp,
         status_code,
+        dispute_ledgers,
+        pending_outcome,
+        pending_outcome_deadline,
+        finalize_overdue,
     }
 }
 
@@ -880,7 +901,7 @@ pub fn get_oracle_stale_threshold(env: Env) -> u64 {
 }
 
 /// Reads the current [`RuntimeMode`], defaulting to `Normal` if unset.
-fn _current_mode(env: &Env) -> RuntimeMode {
+pub(crate) fn _current_mode(env: &Env) -> RuntimeMode {
     let key = DataKeyCore::Paused;
     _extend_persistent_ttl(env, &key);
     env.storage()
@@ -1202,10 +1223,13 @@ pub fn _require_supported_schema(env: &Env) -> Result<u32, ContractError> {
 ///
 /// # Errors
 /// - `AdminNotSet` — contract not initialized.
-/// - `ContractPaused` — contract is fully paused.
+/// - `ContractPaused` — contract is fully paused (allowed in `ClaimsOnly`).
+/// - `ExpiryNotConfigured` — expiry is disabled (`0`, the default).
+/// - `PendingWinningsNotFound` — the user has no pending winnings (or no
+///   last-credited ledger is recorded for them).
 /// - `PendingWinningsNotExpired` — entry exists but hasn't reached the expiry threshold.
-/// - `NoActiveRound` — used as a generic "no pending winnings" signal when
-///   the entry doesn't exist or expiry is disabled (0).
+///
+/// Operator playbook: `docs/OPS_ARCHIVE_RECLAIM_PLAYBOOK.md`.
 pub fn reclaim_expired_pending_winnings(env: Env, user: Address) -> Result<i128, ContractError> {
     _require_supported_schema(&env)?;
     let admin: Address = env
@@ -1220,11 +1244,7 @@ pub fn reclaim_expired_pending_winnings(env: Env, user: Address) -> Result<i128,
 
     // Read the expiry config. 0 or absent means expiry is disabled.
     let expiry_key = PENDING_WINNINGS_EXPIRY_KEY;
-    let expiry_ledgers: u32 = env
-        .storage()
-        .persistent()
-        .get(&expiry_key)
-        .unwrap_or(0);
+    let expiry_ledgers: u32 = env.storage().persistent().get(&expiry_key).unwrap_or(0);
     if expiry_ledgers == 0 {
         _emit_action_rejected(
             &env,
@@ -1273,10 +1293,19 @@ pub fn reclaim_expired_pending_winnings(env: Env, user: Address) -> Result<i128,
     env.storage().persistent().remove(&pending_key);
     env.storage().persistent().remove(&updated_key);
 
-    // Credit the admin's balance (conservation: funds are not destroyed).
-    let admin_bal = balance(env.clone(), admin.clone());
-    let new_admin_bal = payout_add(admin_bal, pending)?;
-    _set_balance(&env, admin.clone(), new_admin_bal);
+    // Credit the admin (conservation: funds are not destroyed): internal
+    // balance in virtual mode, token transfer in RealToken mode (Issue #947).
+    match crate::collateral::real_token_adapter(&env) {
+        Some(adapter) => {
+            use crate::collateral::CollateralAdapter;
+            adapter.payout(&env, &admin, pending)?
+        }
+        None => {
+            let admin_bal = balance(env.clone(), admin.clone());
+            let new_admin_bal = payout_add(admin_bal, pending)?;
+            _set_balance(&env, admin.clone(), new_admin_bal);
+        }
+    }
 
     #[allow(deprecated)]
     env.events().publish(

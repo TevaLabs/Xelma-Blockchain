@@ -29,3 +29,53 @@ If a review stalls, open a comment tagging relevant owners from `CODEOWNERS` and
 ## Release Authority
 
 Only maintainers listed for contract and workflow paths may approve release-impacting changes.
+
+## On-Chain Governance (Contract)
+
+The contract has two governance mechanisms. Both accept only the two
+authorized keys: the admin and the secondary approver (`set_gov_approver`).
+
+### Dual-approval proposals (Issue #272)
+
+`propose_gov_action` → `approve_gov_proposal` → `execute_gov_proposal`. The
+approval must come from the *other* authorized key: a proposer cannot approve
+their own proposal, and execution requires an approval. A proposal past
+`expires_at_ledger` can no longer be approved or executed.
+
+### Constitution amendments (Issue #363)
+
+1. `establish_constitution(veto_window_ledgers, timelock_ledgers, dual_approval_required)`
+   is admin-only and can be called once; a second call returns `AlreadyInitialized`.
+2. `propose_amendment(proposer, parameter_name, new_value)` records a `Pending`
+   amendment with `veto_deadline = now + veto_window` and
+   `activation_deadline = veto_deadline + timelock`.
+3. `veto_amendment` is allowed while `now <= veto_deadline` (inclusive; with a
+   `0` window that is only the proposal ledger). `Vetoed` is terminal.
+4. `activate_amendment` is allowed once `now > activation_deadline`. `Activated` is terminal.
+
+`get_amendment` is a read-only view. It reports a `Pending` amendment whose
+timelock has elapsed as `ActivationReady`, but the stored status stays
+`Pending`. Before #948 the view stored `Expired` at that point, so reading an
+amendment blocked its activation. `Expired` is currently never produced.
+
+Known gaps:
+- `dual_approval_required` is stored but not yet enforced. Amendments activate
+  with one authorized signature.
+- Activation only records the status change. It does not yet apply
+  `new_value` to the named parameter.
+
+### Error codes
+
+| Code | Error              | Returned when                                                                       |
+|------|--------------------|-------------------------------------------------------------------------------------|
+| 80   | `ProposalNotFound` | Unknown proposal or amendment id.                                                   |
+| 81   | `ProposalExpired`  | Approving or executing a proposal past `expires_at_ledger`.                         |
+| 82   | `GovInvalidState`  | Wrong state or timing: self-approval, executing without an approval, vetoing after the window, activating before the timelock, acting on a terminal amendment, or proposing before a constitution exists. |
+| 83   | `GovUnauthorized`  | Caller is neither the admin nor the approver.                                       |
+
+Events are documented in [docs/EVENT_SCHEMA.md](docs/EVENT_SCHEMA.md)
+(`"gov"` and `"const"` sections). Run the suite with:
+
+```bash
+cargo test --package xelma-contract --lib tests::governance -- --nocapture
+```

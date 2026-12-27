@@ -10,11 +10,11 @@ Starting in schema v3, the contract maintains an on-chain archive of resolved an
 
 The primary queries available in `contracts/src/queries.rs` for archive data are:
 
-1. **`get_recent_archived_rounds(limit: u32) -> Vec<ArchivedRoundSummary>`**
+1. **`get_recent_archived_rounds(limit: u32) -> Result<Vec<ArchivedRoundSummary>, ContractError>`**
    Fetches the most recently archived rounds (newest first).
 2. **`get_archived_round(round_id: u64) -> Option<ArchivedRoundSummary>`**
    Fetches a specific archived round by ID.
-3. **`get_user_archive_history(user: Address, offset: u32, limit: u32) -> Vec<ArchivedRoundSummary>`**
+3. **`get_user_archive_history(user: Address, offset: u32, limit: u32) -> Result<Vec<ArchivedRoundSummary>, ContractError>`**
    Fetches paginated archived participation history for a specific user (newest first).
 4. **`get_user_archived_participation(user: Address, round_id: u64) -> Option<UserRoundOutcome>`**
    Fetches a detailed outcome record for a user in a specific archived round.
@@ -25,7 +25,7 @@ The primary queries available in `contracts/src/queries.rs` for archive data are
 
 Pagination is supported on list endpoints to keep resource usage within Soroban's read limits.
 
-- **Limit:** The `limit` parameter is always capped by `MAX_PAGE_SIZE` internally (and by the `ArchiveRetention` config for global history). If you request a limit larger than the maximum allowed, the contract will safely truncate it.
+- **Limit:** Valid limits are `1..=MAX_PAGE_SIZE` (100). A `limit` of `0` or greater than `100` is rejected with `PageSizeExceeded` (code 94) before any storage scan. For global history, a valid limit is still capped by the `ArchiveRetention` config, so fewer entries may be returned than requested.
 - **Offset:** The `offset` parameter in `get_user_archive_history` acts as a zero-based index from the newest record. 
   - To get the first page of 10 items: `offset = 0, limit = 10`
   - To get the second page: `offset = 10, limit = 10`
