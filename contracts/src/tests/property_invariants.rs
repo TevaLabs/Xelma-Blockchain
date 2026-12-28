@@ -9,15 +9,117 @@
 //!   settlement path including fee=0 and fee>0 cases.
 
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
+use crate::errors::ContractError;
 use crate::types::{
-    BetSide, DataKeyCore, DataKeyScoped, OraclePayload, PrecisionPrediction, Round, UserPosition,
-    UserStats,
+    BetSide, ConfigChangeKind, DataKeyCore, DataKeyScoped, OraclePayload, PrecisionPrediction,
+    Round, UserPosition, UserStats,
 };
 use proptest::prelude::*;
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
     Address, Env, Map,
 };
+
+fn apply_min_bet(env: &Env, client: &VirtualTokenContractClient, min: i128) {
+    client.set_min_bet(&Some(min));
+    let activation_ledger = client
+        .get_pending_config_change(&ConfigChangeKind::MinBet)
+        .expect("set_min_bet should create a pending change")
+        .activation_ledger;
+    env.ledger()
+        .with_mut(|li| li.sequence_number = activation_ledger);
+    client.apply_scheduled_changes(&ConfigChangeKind::MinBet);
+    env.ledger().with_mut(|li| li.sequence_number = 0);
+}
+
+fn apply_max_stake(env: &Env, client: &VirtualTokenContractClient, max: i128) {
+    client.set_max_stake(&Some(max));
+    let activation_ledger = client
+        .get_pending_config_change(&ConfigChangeKind::MaxStake)
+        .expect("set_max_stake should create a pending change")
+        .activation_ledger;
+    env.ledger()
+        .with_mut(|li| li.sequence_number = activation_ledger);
+    client.apply_scheduled_changes(&ConfigChangeKind::MaxStake);
+    env.ledger().with_mut(|li| li.sequence_number = 0);
+}
+
+// ─── Bet amount boundary properties ─────────────────────────────────────────
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Configured bet bounds accept every amount in range and reject amounts
+    /// outside the range without mutating the caller or the active pool.
+    #[test]
+    fn bet_amount_bounds_accept_valid_and_reject_without_mutation(
+        min_bet in 2i128..=1_000_000i128,
+        max_stake in 2i128..=2_000_000i128,
+        valid_amount in 1i128..=2_000_000i128,
+    ) {
+        prop_assume!(min_bet <= valid_amount);
+        prop_assume!(valid_amount <= max_stake);
+
+        let env = Env::default();
+        let contract_id = env.register(VirtualTokenContract, ());
+        let client = VirtualTokenContractClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let oracle = Address::generate(&env);
+        let valid_user = Address::generate(&env);
+        let below_min_user = Address::generate(&env);
+        let above_max_user = Address::generate(&env);
+
+        env.mock_all_auths();
+        client.initialize(&admin, &oracle);
+        apply_min_bet(&env, &client, min_bet);
+        apply_max_stake(&env, &client, max_stake);
+
+        for user in [&valid_user, &below_min_user, &above_max_user] {
+            client.mint_initial(user);
+        }
+        client.create_round(&1_0000000u128, &None);
+
+        // Every amount in [min_bet, max_stake] is accepted.
+        client.place_bet(&valid_user, &valid_amount, &BetSide::Up);
+        prop_assert_eq!(client.get_user_position(&valid_user).unwrap().amount, valid_amount);
+
+        // A below-minimum amount must be rejected before any state write.
+        let below_min = min_bet - 1;
+        let before_below = (
+            client.balance(&below_min_user),
+            client.get_user_position(&below_min_user),
+            client.get_round_pool_stats(),
+        );
+        prop_assert_eq!(
+            client.try_place_bet(&below_min_user, &below_min, &BetSide::Down),
+            Err(Ok(ContractError::BelowMinBet))
+        );
+        let after_below = (
+            client.balance(&below_min_user),
+            client.get_user_position(&below_min_user),
+            client.get_round_pool_stats(),
+        );
+        prop_assert_eq!(after_below, before_below);
+
+        // An above-maximum amount must likewise leave all state unchanged.
+        let above_max = max_stake + 1;
+        let before_above = (
+            client.balance(&above_max_user),
+            client.get_user_position(&above_max_user),
+            client.get_round_pool_stats(),
+        );
+        prop_assert_eq!(
+            client.try_place_bet(&above_max_user, &above_max, &BetSide::Down),
+            Err(Ok(ContractError::StakeExceedsMax))
+        );
+        let after_above = (
+            client.balance(&above_max_user),
+            client.get_user_position(&above_max_user),
+            client.get_round_pool_stats(),
+        );
+        prop_assert_eq!(after_above, before_above);
+    }
+}
 
 // ─── Existing tests (unchanged) ───────────────────────────────────────────────
 
