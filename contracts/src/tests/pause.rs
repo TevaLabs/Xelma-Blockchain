@@ -111,6 +111,37 @@ fn test_mutations_fail_while_paused() {
     assert!(!client.is_paused());
 }
 
+/// Issue #994: admin pause/unpause round-creation lifecycle.
+/// Paused → create_round is rejected with ContractPaused; unpause → the same
+/// create_round succeeds and activates a round.
+#[test]
+fn test_pause_then_unpause_round_creation_lifecycle() {
+    let env = Env::default();
+    let (client, _contract_id, _admin, _oracle) = setup_contract(&env);
+
+    assert!(!client.is_paused());
+    assert!(client.get_active_round().is_none());
+
+    // Pause: create_round must fail with ContractPaused and leave no round.
+    client.pause_contract();
+    assert!(client.is_paused());
+    assert_eq!(client.get_runtime_mode(), 2u32);
+
+    let paused_result = client.try_create_round(&1_0000000u128, &None);
+    assert_eq!(paused_result, Err(Ok(ContractError::ContractPaused)));
+    assert!(client.get_active_round().is_none());
+
+    // Unpause: create_round must now succeed and create the active round.
+    client.unpause_contract();
+    assert!(!client.is_paused());
+    assert_eq!(client.get_runtime_mode(), 0u32);
+
+    let unpaused_result = client.try_create_round(&1_0000000u128, &None);
+    assert_eq!(unpaused_result, Ok(Ok(())));
+    let round = client.get_active_round().expect("round must be active after unpause");
+    assert_eq!(round.price_start, 1_0000000u128);
+}
+
 #[test]
 fn test_protocol_health_paused() {
     let env = Env::default();

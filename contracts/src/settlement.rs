@@ -2,7 +2,7 @@
 extern crate alloc;
 use crate::admin::{
     _ensure_not_paused, _load_attestation_config, _load_deviation_config, _load_hb_config,
-    _require_supported_schema,
+    _policy_gate, _require_supported_schema,
 };
 use crate::collateral::{real_token_adapter, CollateralAdapter};
 use crate::common::{
@@ -26,7 +26,7 @@ use crate::storage::{
 use crate::types::{
     ArchivedRoundSummary, BetSide, DataKeyCore, DataKeyScoped, DeviationReferenceMode,
     HbGateConfig, LeaderboardEntry, MultiFeedPayload, OneSidedPolicy, OracleHeartbeatRecord,
-    OraclePayload, OracleQuorumConfig, PendingOutcome, PendingWinningsUpdatedAtKey,
+    OraclePayload, OracleQuorumConfig, PendingOutcome, PendingWinningsUpdatedAtKey, PolicyAction,
     PrecisionCommitment, PrecisionPayoutPolicy, PrecisionPrediction, PriceSample, Round,
     RoundArchiveStatus, RoundMode, TwapSamplesKey, UserOutcomeType, UserPosition, UserRoundOutcome,
     UserStats,
@@ -1597,7 +1597,7 @@ pub fn get_pending_dispute_summary(env: &Env) -> Option<(u64, u32)> {
 /// `(round, voided)` event.
 pub fn void_round(env: Env, round_id: u64) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
-    _ensure_not_paused(&env)?;
+    _policy_gate(&env, PolicyAction::Settlement)?;
 
     let pending = read_pending_outcome(&env, round_id).ok_or(ContractError::RoundNotCancellable)?;
     if env.ledger().sequence() >= pending.deadline_ledger {
@@ -1702,7 +1702,7 @@ pub fn void_round(env: Env, round_id: u64) -> Result<(), ContractError> {
 /// has closed. Calling at the exact deadline is allowed.
 pub fn finalize_round(env: Env, round_id: u64) -> Result<(), ContractError> {
     _require_supported_schema(&env)?;
-    _ensure_not_paused(&env)?;
+    _policy_gate(&env, PolicyAction::Settlement)?;
 
     let pending = read_pending_outcome(&env, round_id).ok_or(ContractError::NoActiveRound)?;
     if env.ledger().sequence() < pending.deadline_ledger {

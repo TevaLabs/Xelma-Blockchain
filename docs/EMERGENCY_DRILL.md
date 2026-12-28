@@ -20,10 +20,37 @@ The protocol supports three distinct operational runtime states:
 | **Market Operations** | `create_round` | ✅ Allowed | ✅ Allowed | ❌ Blocked (`ContractPaused`) |
 | | `cancel_round` | ✅ Allowed | ✅ Allowed | ❌ Blocked (`ContractPaused`) |
 | | `resolve_round` | ✅ Allowed | ✅ Allowed (Settlement allowed) | ❌ Blocked (`ContractPaused`) |
+| | `void_round` | ✅ Allowed | ✅ Allowed (Settlement allowed) | ❌ Blocked (`ContractPaused`) |
+| | `finalize_round` | ✅ Allowed | ✅ Allowed (Settlement allowed) | ❌ Blocked (`ContractPaused`) |
 | **Admin & Governance** | `withdraw_protocol_fee` | ✅ Allowed | ✅ Allowed | ❌ Blocked (`ContractPaused`) |
 | | Config updates (`set_windows`, etc.) | ✅ Allowed | ✅ Allowed | ❌ Blocked (`ContractPaused`) |
 | | Emergency mode transitions | ✅ Allowed | ✅ Allowed | ✅ Allowed (`unpause_contract`) |
 | **Queries & Diagnostics** | Read-only state queries | ✅ Allowed | ✅ Allowed | ✅ Allowed |
+
+### 1.1 Settlement Policy Matrix (`void_round` / `finalize_round`)
+
+`void_round` and `finalize_round` are permissionless entrypoints gated by
+`PolicyAction::Settlement` (same class as `resolve_round` / `cancel_round`).
+They act on a previously staged `PendingOutcome` (a resolved round inside its
+dispute window). The expected behaviour is encoded in
+`contracts/src/tests/policy_gate.rs`:
+
+| Action | Normal (Mode 0) | ClaimsOnly (Mode 1) | FullyPaused (Mode 2) |
+|---|---|---|---|
+| `void_round(round_id)` (inside dispute window) | ✅ `Ok(())` | ✅ `Ok(())` | ❌ `Err(ContractPaused)` |
+| `finalize_round(round_id)` (at/after deadline) | ✅ `Ok(())` | ✅ `Ok(())` | ❌ `Err(ContractPaused)` |
+
+Key properties proven by the matrix tests:
+
+- An incident-mode `ClaimsOnly` transition does **not** strand a staged round:
+  anyone can still void it (refund all stakes) or finalize it (payout winners)
+  without admin intervention.
+- `FullyPaused` blocks both calls with `ContractPaused` **before** any state
+  mutation, so the staged `PendingOutcome` remains intact. After `unpause_contract`
+  the same call succeeds normally.
+- The tests live in `contracts/src/tests/policy_gate.rs`:
+  `test_void_round_policy_matrix_all_modes` and
+  `test_finalize_round_policy_matrix_all_modes`.
 
 ---
 

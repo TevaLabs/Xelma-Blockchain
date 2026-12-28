@@ -945,7 +945,8 @@ pub(crate) fn _current_mode(env: &Env) -> RuntimeMode {
 ///   change is `AdminConfig` below, so an operator can always back out a
 ///   scheduled change even while `ClaimsOnly`.
 /// - `Claim`: `claim_winnings`.
-/// - `Settlement`: `resolve_round`, `cancel_round`.
+/// - `Settlement`: `resolve_round`, `cancel_round`, `void_round`,
+///   `finalize_round`.
 /// - Mode-transition controls — `pause_contract`, `unpause_contract`,
 ///   `set_runtime_mode` — call `_set_mode` directly and are **not** routed
 ///   through `_policy_gate` at all: they must stay callable in every mode,

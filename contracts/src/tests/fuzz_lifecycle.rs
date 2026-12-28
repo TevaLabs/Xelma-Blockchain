@@ -219,6 +219,62 @@ struct RunInfo<'a> {
     history: &'a [LifecycleAction],
 }
 
+/// Returns the repo-root `target/fuzz_last_failure.json` path used by the
+/// nightly workflow's artifact upload step.
+fn failure_artifact_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("target")
+        .join("fuzz_last_failure.json")
+}
+
+/// Writes a machine-readable failure record so CI can always upload the exact
+/// repro seed and action trace, even when the test panics without creating a
+/// `fuzz_*.log` file.
+fn write_failure_artifact(
+    run: &RunInfo,
+    step_idx: usize,
+    invariant_name: &str,
+    failed_action: &LifecycleAction,
+    diff: &str,
+) {
+    let path = failure_artifact_path();
+    let replay = format!(
+        "SEED={} CASE={} FUZZ_MODE={} cargo test --package xelma-contract --lib tests::fuzz_lifecycle -- --nocapture",
+        run.base_seed, run.case, run.mode
+    );
+    let trace: std::vec::Vec<std::string::String> =
+        run.history.iter().map(|a| format!("{:?}", a)).collect();
+    let payload = serde_json::json!({
+        "mode": run.mode,
+        "case": run.case,
+        "base_seed": run.base_seed,
+        "seed": run.seed,
+        "failing_step_index": step_idx,
+        "violated_invariant": invariant_name,
+        "failed_action": format!("{:?}", failed_action),
+        "diagnostic": diff,
+        "action_trace": trace,
+        "replay_command": replay,
+    });
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match serde_json::to_string_pretty(&payload) {
+        Ok(json) => {
+            if std::fs::write(&path, json).is_ok() {
+                std::println!("Structured fuzz failure artifact written: {}", path.display());
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::write(
+                &path,
+                format!("{{\"base_seed\":{},\"case\":{},\"mode\":\"{}\"}}", run.base_seed, run.case, run.mode),
+            );
+        }
+    }
+}
+
 /// Helper to format failure diagnostics upon invariant violation.
 fn report_fuzz_failure(
     run: &RunInfo,
@@ -227,6 +283,7 @@ fn report_fuzz_failure(
     failed_action: &LifecycleAction,
     diff: &str,
 ) -> ! {
+    write_failure_artifact(run, step_idx, invariant_name, failed_action, diff);
     panic!(
         "\n================ PROPERTY FUZZ INVARIANT VIOLATION ================\n\
          Mode: {}\n\
