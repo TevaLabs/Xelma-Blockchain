@@ -87,6 +87,42 @@ fn paginated_queries_reject_zero_and_over_limit_before_scanning_storage() {
 }
 
 #[test]
+fn user_archive_history_boundary_matrix() {
+    let env = Env::default();
+    let user = Address::generate(&env);
+    let contract_id = env.register(VirtualTokenContract, ());
+
+    env.as_contract(&contract_id, || {
+        // Limit 0 is rejected with the documented PageSizeExceeded (code 94).
+        assert_eq!(
+            get_user_archive_history(env.clone(), user.clone(), 0, 0),
+            Err(ContractError::PageSizeExceeded)
+        );
+
+        // Limit 1 is accepted and a user with no history gets an empty page.
+        let page = get_user_archive_history(env.clone(), user.clone(), 0, 1);
+        assert!(page.is_ok());
+        assert_eq!(page.unwrap().len(), 0);
+
+        // Exactly MAX_PAGE_SIZE is accepted and returns empty for no history.
+        let page = get_user_archive_history(env.clone(), user.clone(), 0, MAX_PAGE_SIZE);
+        assert!(page.is_ok());
+        assert_eq!(page.unwrap().len(), 0);
+
+        // MAX_PAGE_SIZE + 1 is rejected with PageSizeExceeded (code 94).
+        assert_eq!(
+            get_user_archive_history(env.clone(), user.clone(), 0, MAX_PAGE_SIZE + 1),
+            Err(ContractError::PageSizeExceeded)
+        );
+
+        // Offset past the end with a valid limit is empty, not an error.
+        let page = get_user_archive_history(env.clone(), user, 999, MAX_PAGE_SIZE);
+        assert!(page.is_ok());
+        assert_eq!(page.unwrap().len(), 0);
+    });
+}
+
+#[test]
 fn paginated_queries_accept_exactly_max_page_size() {
     let env = Env::default();
     let user = Address::generate(&env);

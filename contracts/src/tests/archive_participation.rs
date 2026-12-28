@@ -1,4 +1,6 @@
+use crate::common::MAX_PAGE_SIZE;
 use crate::contract::{VirtualTokenContract, VirtualTokenContractClient};
+use crate::errors::ContractError;
 use crate::types::{BetSide, OraclePayload, RoundArchiveStatus};
 use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::{Address, Env, Vec};
@@ -39,6 +41,7 @@ fn test_archived_participation_after_resolve() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let alice = Address::generate(&env);
     let bob = Address::generate(&env);
@@ -78,6 +81,7 @@ fn test_archived_participation_after_cancel() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let alice = Address::generate(&env);
     client.mint_initial(&alice);
@@ -106,6 +110,7 @@ fn test_archived_participation_after_fallback_refund() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -137,6 +142,7 @@ fn test_archived_participation_no_history() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let stranger = Address::generate(&env);
 
@@ -153,6 +159,7 @@ fn test_archived_participation_non_participant_after_round() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let alice = Address::generate(&env);
     let bob = Address::generate(&env);
@@ -177,6 +184,7 @@ fn test_archived_participation_newest_first() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -213,6 +221,7 @@ fn test_archived_participation_page_respects_offset_and_limit() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -251,6 +260,7 @@ fn test_archived_participation_full_page_matches_all() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -276,6 +286,7 @@ fn test_archived_participation_offset_past_end_is_empty() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -300,6 +311,7 @@ fn test_archived_participation_zero_limit_is_rejected() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -308,9 +320,9 @@ fn test_archived_participation_zero_limit_is_rejected() {
     client.place_bet(&user, &10_0000000, &BetSide::Up);
     resolve_active_round(&client, &env, 2_0000000, 1);
 
-    // Zero limit should be rejected with PageSizeExceeded error
+    // Zero limit must fail fast with the documented PageSizeExceeded (code 94).
     let result = client.try_get_user_archive_history(&user, &0, &0);
-    assert!(result.is_err());
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
 }
 
 #[test]
@@ -322,6 +334,7 @@ fn test_archived_participation_over_limit_rejected() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let user = Address::generate(&env);
     client.mint_initial(&user);
@@ -332,13 +345,94 @@ fn test_archived_participation_over_limit_rejected() {
         resolve_active_round(&client, &env, 2_0000000 + i as u128, i as u64 + 1);
     }
 
-    // Over-limit request (1_000_000 > MAX_PAGE_SIZE=100) should be rejected
-    let result = client.try_get_user_archive_history(&user, &0, &1_000_000);
-    assert!(result.is_err(), "Should reject limit > MAX_PAGE_SIZE (100)");
+    // One past the maximum must return the documented PageSizeExceeded (code 94).
+    let result = client.try_get_user_archive_history(&user, &0, &(MAX_PAGE_SIZE + 1));
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
 
-    // Valid request with MAX_PAGE_SIZE should succeed
-    let page = client.get_user_archive_history(&user, &0, &100);
+    // Far over-limit requests also return the same documented error code.
+    let result = client.try_get_user_archive_history(&user, &0, &u32::MAX);
+    assert_eq!(result, Err(Ok(ContractError::PageSizeExceeded)));
+
+    // Valid request with MAX_PAGE_SIZE should succeed and clamp to available rows.
+    let page = client.get_user_archive_history(&user, &0, &MAX_PAGE_SIZE);
     assert_eq!(page.len(), 3);
+}
+
+// ─── Pagination: full bounds matrix ─────────────────────────────────────────
+
+#[test]
+fn test_archived_participation_limit_bounds() {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+
+    let user = Address::generate(&env);
+    client.mint_initial(&user);
+
+    for i in 0..3 {
+        client.create_round(&(1_0000000u128 + i as u128), &None);
+        client.place_bet(&user, &10_0000000, &BetSide::Up);
+        resolve_active_round(&client, &env, 2_0000000 + i as u128, i as u64 + 1);
+    }
+
+    // Limit 0 is rejected with PageSizeExceeded (code 94).
+    assert_eq!(
+        client.try_get_user_archive_history(&user, &0, &0),
+        Err(Ok(ContractError::PageSizeExceeded))
+    );
+
+    // Limit 1 returns exactly one entry.
+    let one = client.get_user_archive_history(&user, &0, &1);
+    assert_eq!(one.len(), 1);
+
+    // Limit MAX_PAGE_SIZE is accepted and returns all available entries.
+    let max = client.get_user_archive_history(&user, &0, &MAX_PAGE_SIZE);
+    assert_eq!(max.len(), 3);
+
+    // Limit MAX_PAGE_SIZE + 1 is rejected with PageSizeExceeded (code 94).
+    assert_eq!(
+        client.try_get_user_archive_history(&user, &0, &(MAX_PAGE_SIZE + 1)),
+        Err(Ok(ContractError::PageSizeExceeded))
+    );
+}
+
+#[test]
+fn test_archived_participation_no_history_limit_bounds() {
+    let env = Env::default();
+    let contract_id = env.register(VirtualTokenContract, ());
+    let client = VirtualTokenContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let oracle = Address::generate(&env);
+    env.mock_all_auths();
+    client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
+
+    let stranger = Address::generate(&env);
+
+    // A user with no history gets empty results for valid limits, not an error.
+    let one = client.get_user_archive_history(&stranger, &0, &1);
+    assert_eq!(one.len(), 0);
+
+    let max = client.get_user_archive_history(&stranger, &0, &MAX_PAGE_SIZE);
+    assert_eq!(max.len(), 0);
+
+    let past_offset = client.get_user_archive_history(&stranger, &5, &MAX_PAGE_SIZE);
+    assert_eq!(past_offset.len(), 0);
+
+    // Invalid limits still fail with the documented error even with no history.
+    assert_eq!(
+        client.try_get_user_archive_history(&stranger, &0, &0),
+        Err(Ok(ContractError::PageSizeExceeded))
+    );
+    assert_eq!(
+        client.try_get_user_archive_history(&stranger, &0, &(MAX_PAGE_SIZE + 1)),
+        Err(Ok(ContractError::PageSizeExceeded))
+    );
 }
 
 // ─── Multi-user isolation ───────────────────────────────────────────────────
@@ -352,6 +446,7 @@ fn test_archived_participation_multi_user_isolation() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let alice = Address::generate(&env);
     let bob = Address::generate(&env);
@@ -386,6 +481,7 @@ fn test_archived_participation_precision_mode() {
     let oracle = Address::generate(&env);
     env.mock_all_auths();
     client.initialize(&admin, &oracle);
+    client.update_oracle_heartbeat(&0u32);
 
     let alice = Address::generate(&env);
     let bob = Address::generate(&env);
