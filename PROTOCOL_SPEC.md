@@ -79,6 +79,81 @@ Evidence:
 All token amounts are stored as `i128` stroops where `1 vXLM = 10_000_000`.
 Prices are stored as `u128` values scaled to 4 decimal places.
 
+### Precision participant cap (`MaxPrecisionParticipants`)
+
+Precision rounds limit how many addresses can join a single round, so storage
+growth and the O(n) resolution loop stay within Soroban resource limits.
+
+| Setting | Value | Source |
+|---|---|---|
+| Storage key | `DataKeyCore::MaxPrecisionParticipants` (persistent, global) | `contracts/src/types.rs` |
+| Default (key unset) | `1_000` participants per round | `DEFAULT_MAX_PRECISION_PARTICIPANTS` in `contracts/src/common.rs` |
+| Allowed range | `1..=10_000` | `MAX_PRECISION_PARTICIPANTS_LIMIT` in `contracts/src/common.rs` |
+| Read | `get_max_precision_participants()` | `contracts/src/contract.rs` → `config::get_max_precision_participants` |
+| Write | `set_max_precision_participants(max)` (admin only) | `contracts/src/contract.rs` → `config::set_max_precision_participants` in `contracts/src/config.rs` |
+
+**Enforcement.** `place_precision_prediction` reads the cap at call time and
+rejects the call when the round's participant list
+(`DataKeyScoped::RoundParticipants(round_id)`) already holds `max` entries:
+
+```text
+if participants.len() >= max_precision_participants -> Err(PrecisionCapExceeded)
+```
+
+The check runs before any balance is debited or any position is written, so
+a rejected caller keeps their full balance and has no position in the round.
+
+**Reject codes.**
+
+| Code | Error | When |
+|---|---|---|
+| `39` | `ContractError::PrecisionCapExceeded` | A user tries to join a Precision round that is already at the cap (`contracts/src/betting.rs`, `place_precision_prediction`). |
+| `38` | `ContractError::InvalidPrecisionCap` | The admin calls `set_max_precision_participants` with `0` or a value above `10_000`. An `("action", "rejct")` diagnostic event is emitted with action `max_prec`. |
+| `22` | `ContractError::ContractPaused` | The admin calls the setter while the contract is paused (blocked by the `AdminConfig` policy gate). |
+
+The numeric codes come from `contracts/src/errors.rs` and are listed in
+`docs/CONTRACT_ERRORS.md`. Client errors surface as `Error(Contract, #39)`
+(or `#38`).
+
+**Scope note.** The commit-reveal entrypoint `commit_prediction` appends to the
+same participant list but does not currently check the cap, so a round can pass
+the cap through commitments. Treat the cap as a limit on direct
+`place_precision_prediction` joins until that path also enforces it.
+
+**Operator note: raising (or lowering) the cap.**
+
+1. Call `set_max_precision_participants(new_max)` as the admin, with the
+   contract not paused, and `1 ≤ new_max ≤ 10_000`.
+2. The change takes effect immediately for every later join, including joins
+   to the round that is already open. Lowering the cap below a round's current
+   participant count does not remove anyone; it only blocks new joins.
+3. A `("config", "updated")` event is emitted with
+   `ConfigChangeKind::MaxPrecisionParticipants` and the old and new values,
+   so indexers can track the change.
+4. Confirm the active value with `get_max_precision_participants()`.
+5. Resolution cost grows linearly with participants (see `SR-2026-04-005` in
+   `SECURITY_REVIEW.md`). Before raising the cap toward the `10_000` limit,
+   benchmark resolution at the new size (`contracts/src/tests/storage_benchmarks.rs`,
+   `contracts/BENCHMARKS.md`).
+
+Hackathon hosts expecting more than 1,000 entrants in one Precision round must
+raise the cap before the round opens; otherwise joins past the 1,000th fail
+with `PrecisionCapExceeded` (`#39`).
+
+Evidence:
+- Code: `place_precision_prediction` cap check in `contracts/src/betting.rs`;
+  `set_max_precision_participants` / `get_max_precision_participants` in
+  `contracts/src/config.rs`.
+- Tests: `mode_tests.rs::test_default_precision_participant_cap_allows_predictions_below_cap`
+  (default `1_000`),
+  `mode_tests.rs::test_custom_precision_participant_cap_boundary_and_over_cap`
+  (cap `2`: third join fails with `PrecisionCapExceeded`, balance untouched),
+  `mode_tests.rs::test_set_max_precision_participants_validation`
+  (`0` and `10_001` fail with `InvalidPrecisionCap`),
+  `event_coverage.rs::test_action_rejected_set_max_precision_participants_invalid`
+  (rejected-action event),
+  `pause_policy_matrix.rs` (setter blocked while paused).
+
 ## Roles and Trust Assumptions
 
 | Role | Trust level | Authority | Assumptions |
@@ -391,6 +466,7 @@ Evidence:
 | I12 | Storage cleanup/migration | indexed cleanup and legacy fallbacks | `storage_benchmarks.rs` | Covered |
 | I13 | Event semantics | event publishing calls | `lifecycle.rs`, `mode_tests.rs`, `resolution.rs`, `security.rs`, `event_order_golden.rs` | Covered; canonical schema in `docs/EVENT_SCHEMA.md` |
 | I14 | Early cash-out | `cash_out_early`, `set_early_cashout_bps` | `conservation.rs`, `event_order_golden.rs` (event field order) | Covered |
+| — | Precision participant cap (`MaxPrecisionParticipants`, default 1,000, max 10,000, rejects with `PrecisionCapExceeded` #39) | `place_precision_prediction`, `set_max_precision_participants` | `mode_tests.rs`, `event_coverage.rs`, `pause_policy_matrix.rs` | Covered for direct predictions; commit path not capped (see Precision participant cap) |
 
 ## Contributor Checklist
 

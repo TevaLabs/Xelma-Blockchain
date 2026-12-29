@@ -197,6 +197,7 @@ Use `is_paused()` to verify the current contract state before attempting recover
 ### Precision Participant Cap
 
 Precision rounds enforce a configurable participant cap to keep storage growth and resolution cost predictable. The default cap is **1,000 participants** per Precision round. Admins can tune it with `set_max_precision_participants(max)` within the supported range of `1` to `10,000`; use `get_max_precision_participants()` to confirm the active value.
+Joins past the cap fail with `PrecisionCapExceeded` (`#39`); see [PROTOCOL_SPEC.md → Precision participant cap](./PROTOCOL_SPEC.md#precision-participant-cap-maxprecisionparticipants) for reject codes and the operator procedure.
 
 Operator guidance:
 - Lower the cap for short rounds, high-volatility windows, or constrained infrastructure.
