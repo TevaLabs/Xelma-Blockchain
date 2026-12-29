@@ -29,6 +29,11 @@ pub fn apply_max_stake(env: &Env, client: &VirtualTokenContractClient, max: Opti
     activate_pending(env, client, ConfigChangeKind::MaxStake);
 }
 
+pub fn apply_min_bet(env: &Env, client: &VirtualTokenContractClient, min: Option<i128>) {
+    client.schedule_min_bet(&min);
+    activate_pending(env, client, ConfigChangeKind::MinBet);
+}
+
 pub fn apply_max_user_exposure(env: &Env, client: &VirtualTokenContractClient, max: Option<i128>) {
     client.schedule_max_user_exposure(&max);
     activate_pending(env, client, ConfigChangeKind::MaxUserRoundExposure);
