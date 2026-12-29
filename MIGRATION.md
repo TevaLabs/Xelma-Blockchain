@@ -29,6 +29,27 @@ client.migrate_schema_v1_to_v2(true);
 client.migrate_schema_v1_to_v2(false);
 ```
 
+The guard applies to both `migrate_schema_v1_to_v2` and `migrate_schema_v2_to_v3`,
+for Up/Down and Precision rounds alike, and runs before the source-version check,
+so an operator with a live round always sees `MigrationActiveRound` (error `#44`)
+first. A rejected migration writes nothing: `SchemaVersion` and `MigratedToV3`
+stay as they were, and the live round and its positions are untouched.
+
+To recover, let the round resolve or cancel it with `cancel_round(reason)`
+(stakes are refunded to pending winnings), confirm `get_active_round()` returns
+`None`, then run the migration again.
+
+Tests: `contracts/src/tests/migration_versioning.rs`
+(`test_migration_blocked_when_round_active`,
+`test_migration_v2_to_v3_blocked_when_round_active`,
+`test_blocked_v1_to_v2_leaves_schema_and_round_untouched`,
+`test_blocked_v2_to_v3_leaves_schema_and_flag_untouched`,
+`test_dry_run_still_validates_active_round`,
+`test_dry_run_v2_to_v3_still_validates_active_round`,
+`test_active_round_guard_runs_before_source_version_check`,
+`test_migration_blocked_with_active_precision_round_and_positions`,
+`test_migration_succeeds_after_active_round_is_cancelled`).
+
 ### Checklist
 
 1. **Dry-run the migration first**
